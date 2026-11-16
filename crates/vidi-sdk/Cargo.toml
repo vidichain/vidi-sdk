@@ -1,0 +1,9 @@
+[package]
+name = "vidi-sdk"
+version = "0.1.0"
+edition = "2021"
+description = "Rust client SDK for VIDI nodes: newline-JSON RPC client + signed transaction builders (ML-DSA-65)"
+
+[dependencies]
+tnet-core = { path = "../../../vidi-node/crates/tnet-core" }
+serde_json = "1"

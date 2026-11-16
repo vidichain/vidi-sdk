@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = ["crates/vidi-sdk"]
+
+[profile.release]
+opt-level = 3
+
+# vidi-sdk — Rust client library for a VIDI node (application repo:
+# "use VIDI from your own code"): newline-JSON RPC client + transaction
+# builders over the same ML-DSA-65 keys. Depends on tnet-core (vidi-node)
+# so wire types are the protocol's own — the SDK cannot drift from the node.
