@@ -1,6 +1,9 @@
 //! vidi-sdk — Rust client for a VIDI node.
 //!
 //! Wire format: newline-delimited JSON over TCP (the node RPC protocol).
+//! ML-DSA-sized fields (`from`/`sig`) travel base64-encoded on the wire
+//! (the `tnet-core` wire layer); readers also accept legacy hex, so pre- and
+//! post-encoding peers interoperate during the fleet migration.
 //! All types come from `tnet-core`, so builders produce byte-identical
 //! transactions to the reference CLI tools — the SDK cannot drift from the
 //! protocol.
@@ -9,9 +12,12 @@
 //! use vidi_sdk::{NodeClient, TxBuilder};
 //!
 //! let client = NodeClient::connect("192.168.1.8:9111")?;
-//! let tip = client.tip()?;
 //! let acct = client.acct("vidi18eb9…")?;
-//! let mut tx = TxBuilder::send(&sk, &from_pk_hex, "vidi1abc…", 1_000_000_000, acct.next_nonce());
+//! // sk = 4032-byte ML-DSA-65 secret key, from_pk_hex = its 1952-byte public
+//! // key in hex — produce both with `vidi-wallet keygen`.
+//! let sk = vec![0u8; 4032];
+//! let from_pk_hex = String::new();
+//! let mut tx = TxBuilder::send(&sk, &from_pk_hex, "vidi1abc…", 1_000_000_000, acct.next_nonce())?;
 //! client.submit(&mut tx)?;
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
