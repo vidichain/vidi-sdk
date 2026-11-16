@@ -2,7 +2,12 @@
 name = "vidi-sdk"
 version = "0.1.0"
 edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/vidichain/vidi-sdk"
+homepage = "https://vidichain.org"
 description = "Rust client SDK for VIDI nodes: newline-JSON RPC client + signed transaction builders (ML-DSA-65)"
+keywords = ["sdk", "rpc", "transactions", "ml-dsa-65"]
+categories = ["api-bindings", "network-programming"]
 
 [dependencies]
 tnet-core = { path = "../../../vidi-node/crates/tnet-core" }

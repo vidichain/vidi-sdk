@@ -37,3 +37,7 @@ let tx_id = client.submit(&mut tx)?;
   workspace via a relative path (valid within this monorepo).
 
 Testnet tokens have no value.
+
+## License
+
+Apache-2.0 — see [`LICENSE`](LICENSE).
