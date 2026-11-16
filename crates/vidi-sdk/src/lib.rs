@@ -13,9 +13,9 @@
 //!
 //! let client = NodeClient::connect("192.168.1.8:9111")?;
 //! let acct = client.acct("vidi18eb9…")?;
-//! // sk = 4032-byte ML-DSA-65 secret key, from_pk_hex = its 1952-byte public
+//! // sk = 4896-byte ML-DSA-87 secret key, from_pk_hex = its 2592-byte public
 //! // key in hex — produce both with `vidi-wallet keygen`.
-//! let sk = vec![0u8; 4032];
+//! let sk = vec![0u8; 4896];
 //! let from_pk_hex = String::new();
 //! let mut tx = TxBuilder::send(&sk, &from_pk_hex, "vidi1abc…", 1_000_000_000, acct.next_nonce())?;
 //! client.submit(&mut tx)?;
@@ -174,7 +174,7 @@ impl Acct {
 }
 
 /// Transaction builders. Signing uses the project's one key type
-/// (ML-DSA-65); `sk` is the 4032-byte secret key, `from_pk_hex` the 1952-byte
+/// (ML-DSA-87); `sk` is the 4896-byte secret key, `from_pk_hex` the 2592-byte
 /// public key in hex (`vidi_sdk::keys` helpers produce both).
 pub struct TxBuilder;
 

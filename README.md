@@ -3,7 +3,7 @@
 Use VIDI from your own code. `vidi-sdk` is a small Rust client library for
 a node's newline-JSON RPC plus signed transaction builders — wire types
 come from `tnet-core` itself, so what the SDK sends is byte-identical to
-what the reference tools send. Keys are ML-DSA-65 (FIPS 204), the same
+what the reference tools send. Keys are ML-DSA-87 (FIPS 204), the same
 4032-byte keys used by the wallet, miner, and node.
 
 ## Usage
@@ -24,7 +24,7 @@ let tx_id = client.submit(&mut tx)?;
 | item | what it does |
 |---|---|
 | `NodeClient` | `tip` / `acct` / `pool` / `submit` over newline-JSON TCP |
-| `TxBuilder` | `lock` / `unlock` / `send` — builds and ML-DSA-65-signs canonical transactions |
+| `TxBuilder` | `lock` / `unlock` / `send` — builds and ML-DSA-87-signs canonical transactions |
 | `keys` | re-exported key helpers (`keypair_from_seed`, `addr_of_pk`, …) |
 | `Error` | typed transport / rejection errors; unsigned transactions are refused client-side before any IO |
 
