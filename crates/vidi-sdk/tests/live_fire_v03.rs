@@ -24,10 +24,9 @@ use vidi_sdk::{addr_bytes_of_pk, hex, keys, tx_id_v03, NodeClient, TxBuilder};
 #[test]
 #[ignore]
 fn live_fire_four_verbs_v03() {
-    let node = std::env::var("VIDI_SDK_LIVE_NODE")
-        .unwrap_or_else(|_| "127.0.0.1:19860".to_string());
-    let client =
-        NodeClient::with_timeout(NodeClient::new(&node), Duration::from_secs(10));
+    let node =
+        std::env::var("VIDI_SDK_LIVE_NODE").unwrap_or_else(|_| "127.0.0.1:19860".to_string());
+    let client = NodeClient::with_timeout(NodeClient::new(&node), Duration::from_secs(10));
 
     // --- tip ---
     let tip = client.tip().expect("tip: node unreachable or bad answer");
@@ -43,7 +42,10 @@ fn live_fire_four_verbs_v03() {
         "acct: balance={} locked={} nonce={} registered={}",
         acct.balance, acct.locked, acct.nonce, acct.registered
     );
-    assert!(!acct.registered, "fresh testnet address must be unregistered");
+    assert!(
+        !acct.registered,
+        "fresh testnet address must be unregistered"
+    );
 
     // --- submit (encode_tx_v03 product, zero-amount self-send) ---
     let tx = TxBuilder::send_v03(
@@ -58,12 +60,18 @@ fn live_fire_four_verbs_v03() {
     let local_id = hex(&tx_id_v03(&tx).unwrap());
     let tx_id = client.submit(&tx).expect("submit");
     println!("submit: ok tx_id={tx_id} (local {local_id})");
-    assert_eq!(tx_id, local_id, "node tx_id must equal the locally computed one");
+    assert_eq!(
+        tx_id, local_id,
+        "node tx_id must equal the locally computed one"
+    );
 
     // duplicate submit is success-shaped (already pooled), same id back
     let tx_id2 = client.submit(&tx).expect("duplicate submit");
     println!("submit (duplicate): ok tx_id={tx_id2}");
-    assert_eq!(tx_id2, local_id, "duplicate answer must classify as success");
+    assert_eq!(
+        tx_id2, local_id,
+        "duplicate answer must classify as success"
+    );
 
     // --- pool (readback contains the tx id) ---
     let pool = client.pool().expect("pool");
@@ -74,7 +82,9 @@ fn live_fire_four_verbs_v03() {
     );
     let decoded = pool.decoded_txs().expect("pool decode");
     assert!(
-        decoded.iter().any(|t| hex(&tx_id_v03(t).unwrap()) == local_id),
+        decoded
+            .iter()
+            .any(|t| hex(&tx_id_v03(t).unwrap()) == local_id),
         "decoded pool must contain the submitted tx"
     );
 

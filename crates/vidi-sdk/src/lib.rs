@@ -104,7 +104,10 @@ pub struct NodeClient {
 
 impl NodeClient {
     pub fn new(addr: impl Into<String>) -> Self {
-        Self { addr: addr.into(), timeout: Duration::from_secs(8) }
+        Self {
+            addr: addr.into(),
+            timeout: Duration::from_secs(8),
+        }
     }
 
     pub fn connect(addr: impl Into<String>) -> Result<Self, Error> {
@@ -121,7 +124,8 @@ impl NodeClient {
 
     fn call(&self, msg: Value) -> Result<Value, Error> {
         let s = TcpStream::connect(&self.addr).map_err(|e| Error::Rpc(format!("connect: {e}")))?;
-        s.set_read_timeout(Some(self.timeout)).map_err(|e| Error::Rpc(format!("sockopt: {e}")))?;
+        s.set_read_timeout(Some(self.timeout))
+            .map_err(|e| Error::Rpc(format!("sockopt: {e}")))?;
         let mut w = &s;
         w.write_all(format!("{msg}\n").as_bytes())
             .map_err(|e| Error::Rpc(format!("write: {e}")))?;
@@ -173,7 +177,9 @@ impl NodeClient {
     /// locally computed id is returned.
     pub fn submit(&self, tx: &TxV03) -> Result<String, Error> {
         if tx.sig.is_empty() {
-            return Err(Error::BadTx("tx is unsigned — use TxBuilder or sign first".into()));
+            return Err(Error::BadTx(
+                "tx is unsigned — use TxBuilder or sign first".into(),
+            ));
         }
         let face = encode_tx_v03(tx).map_err(Error::BadTx)?;
         let v = self.call(json!({"submit": {"tx": hex(&face)}}))?;
@@ -252,7 +258,10 @@ fn parse_tip(v: &Value) -> Result<Tip, Error> {
     let t = v
         .get("tip")
         .ok_or_else(|| Error::BadResponse("tip: no \"tip\" object in response".into()))?;
-    Ok(Tip { height: u64_at(t, "height", "tip")?, hash: str_at(t, "hash", "tip")? })
+    Ok(Tip {
+        height: u64_at(t, "height", "tip")?,
+        hash: str_at(t, "hash", "tip")?,
+    })
 }
 
 fn parse_acct(v: &Value) -> Result<Acct, Error> {
@@ -443,8 +452,8 @@ impl TxBuilder {
     // itself: invisible from outside, and the deprecated methods below call
     // it under #[allow(deprecated)])
     fn finish(sk: &[u8], mut tx: Tx) -> Result<Tx, Error> {
-        let sig = tnet_core::keys::sign(sk, canonical_preimage(&tx).as_bytes())
-            .map_err(Error::BadTx)?;
+        let sig =
+            tnet_core::keys::sign(sk, canonical_preimage(&tx).as_bytes()).map_err(Error::BadTx)?;
         tx.sig = tnet_core::tx::hex(&sig);
         Ok(tx)
     }
@@ -456,14 +465,17 @@ impl TxBuilder {
     )]
     #[allow(deprecated)] // the deprecated surface exercises deprecated plumbing by definition
     pub fn lock(sk: &[u8], from_pk_hex: &str, amount: u64, nonce: u64) -> Result<Tx, Error> {
-        Self::finish(sk, Tx {
-            kind: TxKind::Lock,
-            from: from_pk_hex.to_string(),
-            to: String::new(),
-            amount,
-            nonce,
-            sig: String::new(),
-        })
+        Self::finish(
+            sk,
+            Tx {
+                kind: TxKind::Lock,
+                from: from_pk_hex.to_string(),
+                to: String::new(),
+                amount,
+                nonce,
+                sig: String::new(),
+            },
+        )
     }
 
     #[deprecated(
@@ -473,14 +485,17 @@ impl TxBuilder {
     )]
     #[allow(deprecated)] // the deprecated surface exercises deprecated plumbing by definition
     pub fn unlock(sk: &[u8], from_pk_hex: &str, amount: u64, nonce: u64) -> Result<Tx, Error> {
-        Self::finish(sk, Tx {
-            kind: TxKind::Unlock,
-            from: from_pk_hex.to_string(),
-            to: String::new(),
-            amount,
-            nonce,
-            sig: String::new(),
-        })
+        Self::finish(
+            sk,
+            Tx {
+                kind: TxKind::Unlock,
+                from: from_pk_hex.to_string(),
+                to: String::new(),
+                amount,
+                nonce,
+                sig: String::new(),
+            },
+        )
     }
 
     /// v0.2 plain transfer; `to` must be a well-formed `vidi1…` address
@@ -499,14 +514,17 @@ impl TxBuilder {
         nonce: u64,
     ) -> Result<Tx, Error> {
         tnet_core::tx::addr_valid(to).map_err(Error::BadTx)?;
-        Self::finish(sk, Tx {
-            kind: TxKind::Send,
-            from: from_pk_hex.to_string(),
-            to: to.to_string(),
-            amount,
-            nonce,
-            sig: String::new(),
-        })
+        Self::finish(
+            sk,
+            Tx {
+                kind: TxKind::Send,
+                from: from_pk_hex.to_string(),
+                to: to.to_string(),
+                amount,
+                nonce,
+                sig: String::new(),
+            },
+        )
     }
 }
 
@@ -719,7 +737,11 @@ mod tests {
             TxBuilder::unlock(&sk, &from, 5, 0).unwrap(),
             TxBuilder::send(&sk, &from, &addr, 5, 0).unwrap(),
         ] {
-            assert!(tnet_core::tx::verify_tx_sig(&tx).is_ok(), "kind {:?}", tx.kind);
+            assert!(
+                tnet_core::tx::verify_tx_sig(&tx).is_ok(),
+                "kind {:?}",
+                tx.kind
+            );
             assert!(!tx.sig.is_empty());
         }
     }
@@ -736,7 +758,12 @@ mod tests {
     #[test]
     fn nonce_convention() {
         // v0.3 single nonce: the reported nonce IS the next tx's nonce
-        let a = Acct { balance: 1, locked: 2, nonce: 7, registered: true };
+        let a = Acct {
+            balance: 1,
+            locked: 2,
+            nonce: 7,
+            registered: true,
+        };
         assert_eq!(a.next_nonce(), 7);
     }
 
@@ -765,7 +792,10 @@ mod tests {
         assert_eq!(t.hash, "ab12");
         // node-side error surfaces with the verb named
         let e = parse_tip(&json!({"err": "unknown rpc"})).unwrap_err();
-        assert!(e.to_string().contains("tip") && e.to_string().contains("unknown rpc"), "{e}");
+        assert!(
+            e.to_string().contains("tip") && e.to_string().contains("unknown rpc"),
+            "{e}"
+        );
         // a missing field is named, never guessed
         let e = parse_tip(&json!({"tip": {"height": 1}})).unwrap_err();
         assert!(e.to_string().contains("hash"), "{e}");
@@ -833,7 +863,15 @@ mod tests {
         let t = parse_template(&plain).unwrap();
         assert!(t.state_root.is_none());
         // every dropped field is named (state_root=null is legal, so excluded)
-        for field in ["height", "prev", "bits", "prev_ts", "txs", "seals_echo", "miner"] {
+        for field in [
+            "height",
+            "prev",
+            "bits",
+            "prev_ts",
+            "txs",
+            "seals_echo",
+            "miner",
+        ] {
             let mut broken = full.clone();
             broken["template"][field] = serde_json::Value::Null;
             let e = parse_template(&broken).unwrap_err();
@@ -1060,7 +1098,10 @@ mod tests {
         bad_to[0] = 0x02;
         assert!(TxBuilder::send_v03(&sk, &pk, &bad_to, 1, 0, None).is_err());
         // batch op with a wrong version byte
-        let bad_op = BatchOp::Send { to: bad_to, amount: 1 };
+        let bad_op = BatchOp::Send {
+            to: bad_to,
+            amount: 1,
+        };
         assert!(TxBuilder::batch_v03(&sk, &pk, &[bad_op], 0, None).is_err());
         // first_pk that is not the signer's own public key
         assert!(TxBuilder::send_v03(&sk, &pk, &to, 1, 0, Some(&pk2)).is_err());
