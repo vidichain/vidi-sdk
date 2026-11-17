@@ -1,33 +1,44 @@
-//! vidi-sdk — Rust client for a VIDI node.
+//! vidi-sdk — Rust client for a VIDI node (v0.3 wire format, no fallback).
 //!
 //! Wire format: newline-delimited JSON over TCP (the node RPC protocol).
-//! ML-DSA-sized fields (`from`/`sig`) travel base64-encoded on the wire
-//! (the `tnet-core` wire layer); readers also accept legacy hex, so pre- and
-//! post-encoding peers interoperate during the fleet migration.
-//! All types come from `tnet-core`, so builders produce byte-identical
-//! transactions to the reference CLI tools — the SDK cannot drift from the
-//! protocol.
+//! Transactions travel as the canonical `encode_tx_v03` wire hex; addresses
+//! and ids are lowercase hex on the RPC surface. All types come from
+//! `tnet-core`, so builders produce byte-identical transactions to the
+//! reference CLI tools — the SDK cannot drift from the protocol.
 //!
-//! Two faces live in this crate. The v0.2 face (string/hex fields,
-//! `canonical_preimage`, `submit`) still speaks to a v0.2 node. The v0.3
-//! face (`TxBuilder::*_v03`, bytes-native `TxV03`) builds canonical v0.3
-//! transactions — derived addresses, `tx_sign_msg` preimages, `sign_checked`
-//! witnesses — and is gated by a golden test that proves byte-identity with
-//! tnet-core's own encoding path. The v0.3 face is construct-only: the v0.3
-//! node RPC has no transaction-ingress verb yet (pending spec ruling), so
-//! there is no v0.3 submit.
+//! [`NodeClient`] speaks the v0.3 node verbs only (genesis.rs contract §3):
+//! `tip` (height + tip hash), `acct` (33-byte hex address → balance /
+//! locked / nonce / registered), `pool` (mempool ids + wire hex), `submit`
+//! (encode_tx_v03 hex → `{"ok":true,"tx_id"}` / `{"err"}`), and `template`
+//! (miner block template). There is no v0.2 fallback — the v0.2 fleet is
+//! paused pending the v0.3 genesis launch, and a silent downgrade is
+//! exactly the lie a client library must never tell. Error messages name
+//! the field or verb that actually went missing.
+//!
+//! The construction face is v0.3-native (`TxBuilder::*_v03`, bytes-native
+//! [`TxV03`], [`tx_sign_msg`] preimages, `sign_checked` witnesses — gated
+//! by a golden test that proves byte-identity with tnet-core's own encoding
+//! path). The legacy v0.2 builders (`Tx`, `canonical_preimage`) remain for
+//! pre-v0.3 tooling, but no RPC method here accepts them.
 //!
 //! ```no_run
-//! use vidi_sdk::{NodeClient, TxBuilder};
+//! use vidi_sdk::{addr_bytes_of_pk, hex, keys, NodeClient, TxBuilder};
 //!
-//! let client = NodeClient::connect("192.168.1.8:9111")?;
-//! let acct = client.acct("vidi18eb9…")?;
-//! // sk = 4896-byte ML-DSA-87 secret key, from_pk_hex = its 2592-byte public
-//! // key in hex — produce both with `vidi-wallet keygen`.
-//! let sk = vec![0u8; 4896];
-//! let from_pk_hex = String::new();
-//! let mut tx = TxBuilder::send(&sk, &from_pk_hex, "vidi1abc…", 1_000_000_000, acct.next_nonce())?;
-//! client.submit(&mut tx)?;
+//! let client = NodeClient::connect("127.0.0.1:9211")?;
+//! // (sk, pk): ML-DSA-87 keypair — 4896-byte secret key, 2592-byte public
+//! // key. Produce with `vidi-wallet keygen` or `keys::keypair_from_seed`.
+//! # let (sk, pk) = keys::keypair_from_seed(&[7u8; 32]);
+//! let from_hex66 = hex(&addr_bytes_of_pk(&pk)); // 33-byte address, hex66
+//! let acct = client.acct(&from_hex66)?;
+//! let tx = TxBuilder::send_v03(
+//!     &sk,
+//!     &pk,
+//!     &addr_bytes_of_pk(&pk),
+//!     1_000,
+//!     acct.next_nonce(),
+//!     Some(&pk),
+//! )?;
+//! let tx_id = client.submit(&tx)?;
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
@@ -41,18 +52,20 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
-pub use tnet_core::tx::{canonical_preimage, tx_id, Tx, TxKind};
+pub use tnet_core::tx::{canonical_preimage, hex, tx_id, Tx, TxKind};
 /// v0.3 face: the node's own bytes-native transaction type and its canonical
 /// encoding surfaces, re-exported verbatim so builders cannot drift from the
 /// protocol.
 pub use tnet_core::v03::{
-    addr_bytes_of_pk, addr_str, tx_id_v03, tx_sign_msg, BatchOp, TxV03, TX_KIND_BATCH,
-    TX_KIND_LOCK, TX_KIND_SEND, TX_KIND_UNLOCK,
+    addr_bytes_of_pk, addr_str, decode_tx_v03, encode_tx_v03, tx_id_v03, tx_sign_msg, BatchOp,
+    TxV03, TX_KIND_BATCH, TX_KIND_LOCK, TX_KIND_SEND, TX_KIND_UNLOCK,
 };
 
-/// Raised-level error: transport failures become [`Error::Rpc`] with the
-/// node's message (or "no response" for silent nodes — v0.1 nodes ignore
-/// unknown request keys by design).
+/// Raised-level error: transport failures and node-side `{"err": …}`
+/// answers become [`Error::Rpc`] ("no response" for silent nodes);
+/// [`Error::BadResponse`] carries what the answer was missing — the field
+/// is named, never guessed; [`Error::BadTx`] is a local construction
+/// failure or a node-side tx rejection.
 #[derive(Debug)]
 pub enum Error {
     Rpc(String),
@@ -112,82 +125,295 @@ impl NodeClient {
         serde_json::from_str(line.trim()).map_err(|e| Error::BadResponse(format!("json: {e}")))
     }
 
-    /// Chain tip: height, prev hash, next-block difficulty bits.
+    /// Chain tip: height and tip block hash. v0.3 carries no difficulty
+    /// bits here — node-side retargeted bits travel on the [`NodeClient::
+    /// template`] answer instead.
     pub fn tip(&self) -> Result<Tip, Error> {
         let v = self.call(json!({"tip": null}))?;
-        let t = v
-            .get("tipr")
-            .ok_or_else(|| Error::BadResponse("missing tipr".into()))?;
-        Ok(Tip {
-            height: t["height"].as_u64().unwrap_or(0),
-            prev: t["prev"].as_str().unwrap_or("").to_string(),
-            bits: t["bits"].as_u64().unwrap_or(0) as u32,
-            supply_miner: t["supply_miner"].as_u64().unwrap_or(0),
-            supply_stake: t["supply_stake"].as_u64().unwrap_or(0),
-        })
+        parse_tip(&v)
     }
 
-    /// Address account: liquid balance, locked amount, on-chain used nonce,
-    /// pending mempool count.
-    pub fn acct(&self, addr: &str) -> Result<Acct, Error> {
-        let v = self.call(json!({"acct": {"a": addr}}))?;
-        let a = v
-            .get("accr")
-            .ok_or_else(|| Error::BadResponse("missing accr — node >= v0.2 required".into()))?;
-        Ok(Acct {
-            balance: a["balance"].as_u64().unwrap_or(0),
-            locked: a["locked"].as_u64().unwrap_or(0),
-            nonce: a["nonce"].as_u64().unwrap_or(0),
-            pending: a["pending"].as_u64().unwrap_or(0),
-        })
+    /// Account state by 33-byte address hex (66 hex chars): liquid balance,
+    /// locked amount, the on-chain used nonce, and registry membership.
+    pub fn acct(&self, addr_hex66: &str) -> Result<Acct, Error> {
+        if addr_hex66.len() != 66 {
+            return Err(Error::BadTx(format!(
+                "acct: address must be 66 hex chars (33 bytes), got {} chars",
+                addr_hex66.len()
+            )));
+        }
+        let v = self.call(json!({"acct": {"a": addr_hex66}}))?;
+        parse_acct(&v)
     }
 
-    /// Pending mempool transactions.
-    pub fn pool(&self) -> Result<Vec<Tx>, Error> {
+    /// Mempool snapshot: entry count, tx ids (hex32, mempool order), and
+    /// each pooled tx as standalone wire hex (encode_tx_v03 faces). Use
+    /// [`Pool::decoded_txs`] for structured access.
+    pub fn pool(&self) -> Result<Pool, Error> {
         let v = self.call(json!({"pool": null}))?;
-        let txs = v["poolr"]["txs"].as_array().cloned().unwrap_or_default();
-        Ok(txs.into_iter().map(|t| serde_json::from_value(t).unwrap()).collect())
+        parse_pool(&v)
     }
 
-    // v0.3 TX INGRESS: pending spec ruling
-    /// Sign (if needed) and submit a transaction; returns the tx id on acceptance.
-    pub fn submit(&self, tx: &mut Tx) -> Result<String, Error> {
+    /// Submit a signed v0.3 transaction and return its tx id (hex32) on
+    /// acceptance. `tx` must be a [`TxV03`] — an encode_tx_v03 product;
+    /// build with [`TxBuilder`]. A `duplicate` answer means the tx is
+    /// already pooled (retried submit or gossip echo): that is success too
+    /// — the same classification the wallet and payroll apply — and the
+    /// locally computed id is returned.
+    pub fn submit(&self, tx: &TxV03) -> Result<String, Error> {
         if tx.sig.is_empty() {
             return Err(Error::BadTx("tx is unsigned — use TxBuilder or sign first".into()));
         }
-        let v = self.call(json!({"tx": {"t": tx}}))?;
-        let ok = v["txr"]["ok"].as_bool().unwrap_or(false);
-        let err = v["txr"]["err"].as_str().unwrap_or("unknown").to_string();
-        if ok {
-            Ok(tx_id(tx))
-        } else {
-            Err(Error::BadTx(err))
-        }
+        let face = encode_tx_v03(tx).map_err(Error::BadTx)?;
+        let v = self.call(json!({"submit": {"tx": hex(&face)}}))?;
+        parse_submit(&v, tx)
     }
+
+    /// Miner block template for the next height, request-side defaults: no
+    /// seals, placeholder miner identity (fine below the first checkpoint
+    /// height). Structured access to height / prev / bits / prev_ts /
+    /// state_root / txs / seals_echo / miner.
+    pub fn template(&self) -> Result<Template, Error> {
+        let v = self.call(json!({"template": {}}))?;
+        parse_template(&v)
+    }
+
+    /// Miner block template with explicit seals (encode_seal_v03 hex
+    /// strings) and miner identity (33-byte address hex). A rejected seal
+    /// or a bad miner fails the whole template; the node's error names the
+    /// offending entry and travels through [`Error::Rpc`].
+    pub fn template_with(
+        &self,
+        seals_hex: &[String],
+        miner_hex66: Option<&str>,
+    ) -> Result<Template, Error> {
+        let mut req = serde_json::Map::new();
+        req.insert("seals".into(), json!(seals_hex));
+        if let Some(m) = miner_hex66 {
+            req.insert("miner".into(), json!(m));
+        }
+        let v = self.call(json!({"template": req}))?;
+        parse_template(&v)
+    }
+}
+
+// ---- v0.3 response parsers (pure; unit-tested without a node) ----
+
+/// A node-side top-level `{"err": …}` answer surfaces as [`Error::Rpc`]
+/// with the verb named.
+fn node_err(v: &Value, verb: &str) -> Option<Error> {
+    v["err"]
+        .as_str()
+        .map(|e| Error::Rpc(format!("{verb}: node error: {e}")))
+}
+
+fn str_at(v: &Value, field: &str, verb: &str) -> Result<String, Error> {
+    v[field]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| Error::BadResponse(format!("{verb}: missing \"{field}\"")))
+}
+
+fn u64_at(v: &Value, field: &str, verb: &str) -> Result<u64, Error> {
+    v[field]
+        .as_u64()
+        .ok_or_else(|| Error::BadResponse(format!("{verb}: missing \"{field}\"")))
+}
+
+fn hex_vec_at(v: &Value, field: &str, verb: &str) -> Result<Vec<String>, Error> {
+    let arr = v[field]
+        .as_array()
+        .ok_or_else(|| Error::BadResponse(format!("{verb}: missing \"{field}\" array")))?;
+    arr.iter()
+        .enumerate()
+        .map(|(i, x)| {
+            x.as_str()
+                .map(str::to_string)
+                .ok_or_else(|| Error::BadResponse(format!("{verb}: {field}[{i}] is not a string")))
+        })
+        .collect()
+}
+
+fn parse_tip(v: &Value) -> Result<Tip, Error> {
+    if let Some(e) = node_err(v, "tip") {
+        return Err(e);
+    }
+    let t = v
+        .get("tip")
+        .ok_or_else(|| Error::BadResponse("tip: no \"tip\" object in response".into()))?;
+    Ok(Tip { height: u64_at(t, "height", "tip")?, hash: str_at(t, "hash", "tip")? })
+}
+
+fn parse_acct(v: &Value) -> Result<Acct, Error> {
+    if let Some(e) = node_err(v, "acct") {
+        return Err(e);
+    }
+    let a = v
+        .get("acct")
+        .ok_or_else(|| Error::BadResponse("acct: no \"acct\" object in response".into()))?;
+    Ok(Acct {
+        balance: u64_at(a, "balance", "acct")?,
+        locked: u64_at(a, "locked", "acct")?,
+        nonce: u64_at(a, "nonce", "acct")?,
+        registered: a["registered"]
+            .as_bool()
+            .ok_or_else(|| Error::BadResponse("acct: missing \"registered\"".into()))?,
+    })
+}
+
+fn parse_pool(v: &Value) -> Result<Pool, Error> {
+    if let Some(e) = node_err(v, "pool") {
+        return Err(e);
+    }
+    let p = v
+        .get("pool")
+        .ok_or_else(|| Error::BadResponse("pool: no \"pool\" object in response".into()))?;
+    Ok(Pool {
+        size: u64_at(p, "size", "pool")?,
+        ids: hex_vec_at(p, "ids", "pool")?,
+        txs: hex_vec_at(p, "txs", "pool")?,
+    })
+}
+
+fn parse_template(v: &Value) -> Result<Template, Error> {
+    if let Some(e) = node_err(v, "template") {
+        return Err(e);
+    }
+    let t = v
+        .get("template")
+        .ok_or_else(|| Error::BadResponse("template: no \"template\" object in response".into()))?;
+    Ok(Template {
+        height: u64_at(t, "height", "template")?,
+        prev: str_at(t, "prev", "template")?,
+        bits: u64_at(t, "bits", "template")? as u32,
+        prev_ts: u64_at(t, "prev_ts", "template")?,
+        // Some only at checkpoint heights (STATE_ROOT_EVERY); null otherwise.
+        state_root: match t["state_root"].as_str() {
+            Some(s) => Some(s.to_string()),
+            None if t["state_root"].is_null() => None,
+            None => {
+                return Err(Error::BadResponse(
+                    "template: \"state_root\" is neither a hex string nor null".into(),
+                ))
+            }
+        },
+        txs: hex_vec_at(t, "txs", "template")?,
+        seals_echo: hex_vec_at(t, "seals_echo", "template")?,
+        miner: str_at(t, "miner", "template")?,
+    })
+}
+
+/// Classify a submit answer exactly as the wallet and payroll do:
+/// `ok:true` wins, `duplicate…` is success-shaped (the tx is already
+/// pooled — never retried; the local id is returned), every other `err`
+/// is a hard reject.
+fn parse_submit(v: &Value, tx: &TxV03) -> Result<String, Error> {
+    if v["ok"].as_bool() == Some(true) {
+        // fresh mempool insert — prefer the node's echo, fall back local
+        return Ok(match v["tx_id"].as_str() {
+            Some(id) => id.to_string(),
+            None => local_tx_id(tx)?,
+        });
+    }
+    if let Some(e) = v["err"].as_str() {
+        if e.starts_with("duplicate") {
+            return local_tx_id(tx);
+        }
+        return Err(Error::BadTx(e.to_string()));
+    }
+    Err(Error::BadResponse(
+        "submit: response carries neither \"ok\" nor \"err\"".into(),
+    ))
+}
+
+fn local_tx_id(tx: &TxV03) -> Result<String, Error> {
+    tx_id_v03(tx).map(|id| hex(&id)).map_err(Error::BadTx)
 }
 
 #[derive(Clone, Debug)]
 pub struct Tip {
+    /// Chain height (the tip block's own height).
     pub height: u64,
-    pub prev: String,
-    pub bits: u32,
-    pub supply_miner: u64,
-    pub supply_stake: u64,
+    /// Tip block hash, hex — the `prev` every next block/template pins.
+    pub hash: String,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Acct {
+    /// Liquid balance (atoms).
     pub balance: u64,
+    /// Staked/locked amount (atoms).
     pub locked: u64,
+    /// On-chain used nonce — the exact nonce this address's next tx must
+    /// carry (v0.3 single-nonce rule; block application enforces equality).
     pub nonce: u64,
-    pub pending: u64,
+    /// Registry membership. `false` means the address's first spend must
+    /// carry the `first_pk` witness (see `TxBuilder::send_v03`).
+    pub registered: bool,
 }
 
 impl Acct {
-    /// v0.2 nonce convention: on-chain used nonce + pending mempool count.
+    /// v0.3 single-nonce convention: a tx is valid only when its nonce
+    /// equals the on-chain used nonce exactly, so the nonce to use IS the
+    /// reported one. Txs this address already has in flight in the mempool
+    /// are the caller's problem to sequence (same rule the wallet applies).
     pub fn next_nonce(&self) -> u64 {
-        self.nonce + self.pending
+        self.nonce
     }
+}
+
+/// Mempool snapshot (the `{"pool"}` answer).
+#[derive(Clone, Debug)]
+pub struct Pool {
+    /// Live entry count.
+    pub size: u64,
+    /// tx ids (hex32), mempool order.
+    pub ids: Vec<String>,
+    /// Standalone wire hex per pooled tx (encode_tx_v03 faces).
+    pub txs: Vec<String>,
+}
+
+impl Pool {
+    /// Decode the wire-hex faces into [`TxV03`]. Fail-closed: one
+    /// undecodable entry fails the whole call and names the index.
+    pub fn decoded_txs(&self) -> Result<Vec<TxV03>, Error> {
+        self.txs
+            .iter()
+            .enumerate()
+            .map(|(i, h)| {
+                let buf = tnet_core::tx::hex_to_bytes(h)
+                    .map_err(|e| Error::BadResponse(format!("pool: txs[{i}] bad hex: {e}")))?;
+                decode_tx_v03(&buf)
+                    .map_err(|e| Error::BadResponse(format!("pool: txs[{i}] decode: {e}")))
+            })
+            .collect()
+    }
+}
+
+/// Miner block template (the `{"template"}` answer) — everything `tip`
+/// does not carry: node-side retargeted bits, the prev-ts half of the ts
+/// rule, the pinned tx prefix, and at checkpoint heights the post-block
+/// state root (seal releases/slashes included).
+#[derive(Clone, Debug)]
+pub struct Template {
+    /// Height the template is for (tip + 1).
+    pub height: u64,
+    /// Previous block hash, hex.
+    pub prev: String,
+    /// Node-side retargeted difficulty bits for `height`.
+    pub bits: u32,
+    /// Previous block timestamp (other half of the ts rule).
+    pub prev_ts: u64,
+    /// Post-block state root (hex) — Some only at checkpoint heights.
+    pub state_root: Option<String>,
+    /// Pinned tx prefix as standalone wire hex (encode_tx_v03).
+    pub txs: Vec<String>,
+    /// Byte-exact wire faces of the seals that participated in the state
+    /// root (encode_seal_v03 hex; empty when the request carried none).
+    pub seals_echo: Vec<String>,
+    /// The identity the checkpoint root was computed for (33-byte address
+    /// hex) — assert `block.header.miner == template.miner` when mining.
+    pub miner: String,
 }
 
 /// Transaction builders. Signing uses the project's one key type
@@ -472,26 +698,109 @@ mod tests {
 
     #[test]
     fn nonce_convention() {
-        let a = Acct { balance: 1, locked: 2, nonce: 7, pending: 3 };
-        assert_eq!(a.next_nonce(), 10);
+        // v0.3 single nonce: the reported nonce IS the next tx's nonce
+        let a = Acct { balance: 1, locked: 2, nonce: 7, registered: true };
+        assert_eq!(a.next_nonce(), 7);
     }
 
     #[test]
     fn unsigned_tx_refused_at_submit_boundary() {
         // submit() must never leak an unsigned tx to the wire
-        let tx = Tx {
-            kind: TxKind::Lock,
-            from: "aa".into(),
-            to: String::new(),
-            amount: 1,
-            nonce: 0,
-            sig: String::new(),
-        };
+        let (sk, pk, _addr) = kp(7);
+        let (_, pk_to, _a2) = kp(8);
+        let mut tx =
+            TxBuilder::send_v03(&sk, &pk, &addr_bytes_of_pk(&pk_to), 1, 0, Some(&pk)).unwrap();
+        tx.sig.clear();
         // construct a client without connecting; submit checks sig before any IO
         let c = NodeClient::new("127.0.0.1:1");
-        match c.submit(&mut tx.clone()) {
+        match c.submit(&tx) {
             Err(Error::BadTx(m)) => assert!(m.contains("unsigned")),
             other => panic!("expected unsigned guard, got {other:?}"),
+        }
+    }
+
+    // ---- v0.3 response parsers (no node) ----
+
+    #[test]
+    fn tip_parse_golden_and_field_named_errors() {
+        let t = parse_tip(&json!({"tip": {"height": 15, "hash": "ab12"}})).unwrap();
+        assert_eq!(t.height, 15);
+        assert_eq!(t.hash, "ab12");
+        // node-side error surfaces with the verb named
+        let e = parse_tip(&json!({"err": "unknown rpc"})).unwrap_err();
+        assert!(e.to_string().contains("tip") && e.to_string().contains("unknown rpc"), "{e}");
+        // a missing field is named, never guessed
+        let e = parse_tip(&json!({"tip": {"height": 1}})).unwrap_err();
+        assert!(e.to_string().contains("hash"), "{e}");
+        // no tip object at all
+        assert!(parse_tip(&json!({})).is_err());
+    }
+
+    #[test]
+    fn acct_parse_golden_and_err_surface() {
+        let a = parse_acct(&json!({
+            "acct": {"balance": 5, "locked": 1, "nonce": 3, "registered": true}
+        }))
+        .unwrap();
+        assert_eq!(a.balance, 5);
+        assert_eq!(a.locked, 1);
+        assert_eq!(a.nonce, 3);
+        assert!(a.registered);
+        // the node answers bad addresses with a top-level err
+        let e = parse_acct(&json!({"err": "not 33B"})).unwrap_err();
+        assert!(e.to_string().contains("not 33B"), "{e}");
+        // the dropped v0.2 "pending" shape is an error, not a silent zero
+        let e = parse_acct(&json!({"acct": {"balance": 0, "locked": 0, "nonce": 0}})).unwrap_err();
+        assert!(e.to_string().contains("registered"), "{e}");
+    }
+
+    #[test]
+    fn pool_parse_and_decode_roundtrip() {
+        let (sk, pk, _addr) = kp(9);
+        let (_, pk2, _a2) = kp(10);
+        let to = addr_bytes_of_pk(&pk2);
+        let t = TxBuilder::send_v03(&sk, &pk, &to, 5, 0, Some(&pk)).unwrap();
+        let id = hex(&tx_id_v03(&t).unwrap());
+        let face = hex(&encode_tx_v03(&t).unwrap());
+        let p = parse_pool(&json!({"pool": {"size": 1, "ids": [id], "txs": [face]}})).unwrap();
+        assert_eq!(p.size, 1);
+        let back = p.decoded_txs().unwrap();
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0], t);
+        // garbage wire hex fails closed and names the index
+        let bad = parse_pool(&json!({"pool": {"size": 1, "ids": ["x"], "txs": ["zz"]}})).unwrap();
+        let e = bad.decoded_txs().unwrap_err();
+        assert!(e.to_string().contains("txs[0]"), "{e}");
+    }
+
+    #[test]
+    fn template_parse_golden_checkpoint_and_noncheckpoint() {
+        let full = json!({"template": {
+            "height": 50, "prev": "ff00", "bits": 20, "prev_ts": 1_700_000_000,
+            "state_root": "cafe", "txs": ["aa", "bb"], "seals_echo": ["cc"],
+            "miner": "0166"
+        }});
+        let t = parse_template(&full).unwrap();
+        assert_eq!(t.height, 50);
+        assert_eq!(t.prev, "ff00");
+        assert_eq!(t.bits, 20);
+        assert_eq!(t.prev_ts, 1_700_000_000);
+        assert_eq!(t.state_root.as_deref(), Some("cafe"));
+        assert_eq!(t.txs, vec!["aa".to_string(), "bb".to_string()]);
+        assert_eq!(t.seals_echo, vec!["cc".to_string()]);
+        assert_eq!(t.miner, "0166");
+        // non-checkpoint height: state_root is null
+        let mut plain = full.clone();
+        plain["template"]["height"] = json!(51);
+        plain["template"]["state_root"] = json!(null);
+        let t = parse_template(&plain).unwrap();
+        assert!(t.state_root.is_none());
+        // every dropped field is named (state_root=null is legal, so excluded)
+        for field in ["height", "prev", "bits", "prev_ts", "txs", "seals_echo", "miner"] {
+            let mut broken = full.clone();
+            broken["template"][field] = serde_json::Value::Null;
+            let e = parse_template(&broken).unwrap_err();
+            assert!(e.to_string().contains(field), "field {field}: {e}");
         }
     }
 

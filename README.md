@@ -9,30 +9,40 @@ what the reference tools send. Keys are ML-DSA-87 (FIPS 204), the same
 ## Usage
 
 ```rust
-use vidi_sdk::{keys, NodeClient, TxBuilder, Error};
+use vidi_sdk::{addr_bytes_of_pk, hex, keys, NodeClient, TxBuilder};
 
-let client = NodeClient::connect("192.168.1.8:9111")?;
-let tip = client.tip()?;                       // height / prev / next bits
-let acct = client.acct(&my_addr)?;             // balance, locked, nonce, pending
+let client = NodeClient::connect("127.0.0.1:9211")?;
+let tip = client.tip()?;                        // height / tip hash
+let acct = client.acct(&hex(&addr_bytes_of_pk(&pk)))?; // balance, locked, nonce, registered
 
-let mut tx = TxBuilder::send(&sk, &from_pk_hex, &to_addr, 1_000_000_000, acct.next_nonce())?;
-let tx_id = client.submit(&mut tx)?;
+let tx = TxBuilder::send_v03(&sk, &pk, &to_addr33, 1_000_000_000, acct.next_nonce(), None)?;
+let tx_id = client.submit(&tx)?;                // {"ok":true,"tx_id"} / {"err"}
+let tpl = client.template()?;                   // block template for miner-class clients
 ```
 
 ## Surface
 
 | item | what it does |
 |---|---|
-| `NodeClient` | `tip` / `acct` / `pool` / `submit` over newline-JSON TCP |
-| `TxBuilder` | `lock` / `unlock` / `send` — builds and ML-DSA-87-signs canonical transactions |
+| `NodeClient` | v0.3 RPC verbs: `tip` / `acct` / `pool` / `submit` / `template` over newline-JSON TCP |
+| `TxBuilder` | `lock_v03` / `unlock_v03` / `send_v03` / `batch_v03` — builds and ML-DSA-87-signs canonical v0.3 transactions |
 | `keys` | re-exported key helpers (`keypair_from_seed`, `addr_of_pk`, …) |
-| `Error` | typed transport / rejection errors; unsigned transactions are refused client-side before any IO |
+| `Error` | typed transport / shape / rejection errors; messages name the field that actually went missing |
 
 ## Notes
 
-- `send` and `acct` need a **node ≥ v0.2**; the SDK surfaces the missing
-  RPC as a typed error rather than guessing.
-- Nonce convention (v0.2): `acct.next_nonce() = on-chain used + pending`.
+- **v0.3 only.** The client speaks the vidid-genesis (v0.3) wire format —
+  hex66 addresses, `encode_tx_v03` tx hex, and the `tip` / `acct` / `pool`
+  / `submit` / `template` verbs — and has no v0.2 fallback. The v0.2
+  fleet is paused pending the v0.3 genesis launch; when a node answers
+  without the expected fields the SDK fails loudly, naming what is
+  missing, instead of guessing or downgrading silently.
+- Nonce convention (v0.3): a tx is valid only when its nonce equals the
+  on-chain used nonce exactly, so `acct.next_nonce()` is the reported
+  nonce itself (mempool in-flight txs are the caller's sequencing job).
+- `submit` takes `encode_tx_v03` products (the `TxBuilder::*_v03`
+  outputs); a `duplicate` answer counts as success — the tx is already
+  pooled, never retried.
 - Cross-workspace note: depends on `tnet-core` from the sibling `vidi-node`
   workspace via a relative path (valid within this monorepo).
 
