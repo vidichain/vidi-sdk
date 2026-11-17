@@ -18,8 +18,9 @@
 //! The construction face is v0.3-native (`TxBuilder::*_v03`, bytes-native
 //! [`TxV03`], [`tx_sign_msg`] preimages, `sign_checked` witnesses — gated
 //! by a golden test that proves byte-identity with tnet-core's own encoding
-//! path). The legacy v0.2 builders (`Tx`, `canonical_preimage`) remain for
-//! pre-v0.3 tooling, but no RPC method here accepts them.
+//! path). The legacy v0.2 builders (`Tx`, `canonical_preimage`) are
+//! **deprecated** — kept only for the paused v0.2 fleet tooling, accepted by
+//! nothing on the RPC surface.
 //!
 //! ```no_run
 //! use vidi_sdk::{addr_bytes_of_pk, hex, keys, NodeClient, TxBuilder};
@@ -52,7 +53,17 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
-pub use tnet_core::tx::{canonical_preimage, hex, tx_id, Tx, TxKind};
+pub use tnet_core::tx::hex;
+/// v0.2 transaction faces, kept only for the paused v0.2 fleet tooling
+/// (wallet/faucet v0.2 era). The v0.3 face is [`TxV03`] plus the
+/// [`TxBuilder`] `*_v03` builders; no RPC method here accepts the v0.2
+/// types, and new code must not adopt them.
+#[deprecated(
+    since = "0.1.0",
+    note = "v0.2 tx type; use v03::TxV03 + the v0.3 builder. \
+            Kept only for the paused v0.2 fleet tooling."
+)]
+pub use tnet_core::tx::{canonical_preimage, tx_id, Tx, TxKind};
 /// v0.3 face: the node's own bytes-native transaction type and its canonical
 /// encoding surfaces, re-exported verbatim so builders cannot drift from the
 /// protocol.
@@ -423,10 +434,14 @@ pub struct Template {
 /// Two faces: the v0.2 methods (`send`/`lock`/`unlock` — string/hex fields,
 /// `canonical_preimage` preimages) and the v0.3 methods (`*_v03` — bytes-native
 /// [`TxV03`], [`tx_sign_msg`] preimages, `keys::sign_checked` witnesses). The
-/// v0.3 face is construct-only until the transaction-ingress ruling lands.
+/// v0.2 methods are deprecated (the v0.2 fleet is paused; nothing on the RPC
+/// surface accepts their output); the v0.3 face is the supported builder.
 pub struct TxBuilder;
 
 impl TxBuilder {
+    // private plumbing for the deprecated v0.2 builders (not deprecated
+    // itself: invisible from outside, and the deprecated methods below call
+    // it under #[allow(deprecated)])
     fn finish(sk: &[u8], mut tx: Tx) -> Result<Tx, Error> {
         let sig = tnet_core::keys::sign(sk, canonical_preimage(&tx).as_bytes())
             .map_err(Error::BadTx)?;
@@ -434,6 +449,12 @@ impl TxBuilder {
         Ok(tx)
     }
 
+    #[deprecated(
+        since = "0.1.0",
+        note = "v0.2 tx type; use v03::TxV03 + the v0.3 builder. \
+                Kept only for the paused v0.2 fleet tooling."
+    )]
+    #[allow(deprecated)] // the deprecated surface exercises deprecated plumbing by definition
     pub fn lock(sk: &[u8], from_pk_hex: &str, amount: u64, nonce: u64) -> Result<Tx, Error> {
         Self::finish(sk, Tx {
             kind: TxKind::Lock,
@@ -445,6 +466,12 @@ impl TxBuilder {
         })
     }
 
+    #[deprecated(
+        since = "0.1.0",
+        note = "v0.2 tx type; use v03::TxV03 + the v0.3 builder. \
+                Kept only for the paused v0.2 fleet tooling."
+    )]
+    #[allow(deprecated)] // the deprecated surface exercises deprecated plumbing by definition
     pub fn unlock(sk: &[u8], from_pk_hex: &str, amount: u64, nonce: u64) -> Result<Tx, Error> {
         Self::finish(sk, Tx {
             kind: TxKind::Unlock,
@@ -458,6 +485,12 @@ impl TxBuilder {
 
     /// v0.2 plain transfer; `to` must be a well-formed `vidi1…` address
     /// (checked locally before any signing).
+    #[deprecated(
+        since = "0.1.0",
+        note = "v0.2 tx type; use v03::TxV03 + the v0.3 builder. \
+                Kept only for the paused v0.2 fleet tooling."
+    )]
+    #[allow(deprecated)] // the deprecated surface exercises deprecated plumbing by definition
     pub fn send(
         sk: &[u8],
         from_pk_hex: &str,
@@ -674,6 +707,9 @@ mod tests {
         (sk, pk, addr)
     }
 
+    // The v0.2 builders are themselves the deprecated surface; these tests
+    // pin their remaining behavior for the paused v0.2 fleet tooling.
+    #[allow(deprecated)]
     #[test]
     fn builders_sign_and_verify() {
         let (sk, pk, addr) = kp(1);
@@ -688,6 +724,7 @@ mod tests {
         }
     }
 
+    #[allow(deprecated)]
     #[test]
     fn send_rejects_bad_addr_before_signing() {
         let (sk, pk, _addr) = kp(2);
