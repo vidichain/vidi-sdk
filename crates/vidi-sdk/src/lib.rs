@@ -8,6 +8,15 @@
 //! transactions to the reference CLI tools — the SDK cannot drift from the
 //! protocol.
 //!
+//! Two faces live in this crate. The v0.2 face (string/hex fields,
+//! `canonical_preimage`, `submit`) still speaks to a v0.2 node. The v0.3
+//! face (`TxBuilder::*_v03`, bytes-native `TxV03`) builds canonical v0.3
+//! transactions — derived addresses, `tx_sign_msg` preimages, `sign_checked`
+//! witnesses — and is gated by a golden test that proves byte-identity with
+//! tnet-core's own encoding path. The v0.3 face is construct-only: the v0.3
+//! node RPC has no transaction-ingress verb yet (pending spec ruling), so
+//! there is no v0.3 submit.
+//!
 //! ```no_run
 //! use vidi_sdk::{NodeClient, TxBuilder};
 //!
@@ -33,6 +42,13 @@ use std::net::TcpStream;
 use std::time::Duration;
 
 pub use tnet_core::tx::{canonical_preimage, tx_id, Tx, TxKind};
+/// v0.3 face: the node's own bytes-native transaction type and its canonical
+/// encoding surfaces, re-exported verbatim so builders cannot drift from the
+/// protocol.
+pub use tnet_core::v03::{
+    addr_bytes_of_pk, addr_str, tx_id_v03, tx_sign_msg, BatchOp, TxV03, TX_KIND_BATCH,
+    TX_KIND_LOCK, TX_KIND_SEND, TX_KIND_UNLOCK,
+};
 
 /// Raised-level error: transport failures become [`Error::Rpc`] with the
 /// node's message (or "no response" for silent nodes — v0.1 nodes ignore
@@ -133,6 +149,7 @@ impl NodeClient {
         Ok(txs.into_iter().map(|t| serde_json::from_value(t).unwrap()).collect())
     }
 
+    // v0.3 TX INGRESS: pending spec ruling
     /// Sign (if needed) and submit a transaction; returns the tx id on acceptance.
     pub fn submit(&self, tx: &mut Tx) -> Result<String, Error> {
         if tx.sig.is_empty() {
@@ -176,6 +193,11 @@ impl Acct {
 /// Transaction builders. Signing uses the project's one key type
 /// (ML-DSA-87); `sk` is the 4896-byte secret key, `from_pk_hex` the 2592-byte
 /// public key in hex (`vidi_sdk::keys` helpers produce both).
+///
+/// Two faces: the v0.2 methods (`send`/`lock`/`unlock` — string/hex fields,
+/// `canonical_preimage` preimages) and the v0.3 methods (`*_v03` — bytes-native
+/// [`TxV03`], [`tx_sign_msg`] preimages, `keys::sign_checked` witnesses). The
+/// v0.3 face is construct-only until the transaction-ingress ruling lands.
 pub struct TxBuilder;
 
 impl TxBuilder {
@@ -226,6 +248,184 @@ impl TxBuilder {
             nonce,
             sig: String::new(),
         })
+    }
+}
+
+/// v0.3 construction face. Builders emit the node's own bytes-native
+/// [`TxV03`]:
+/// - `from` is derived as `addr_bytes_of_pk(pk)`, so a builder output can
+///   never carry a mismatched (from, pk) pair;
+/// - the signature message is the canonical [`tx_sign_msg`] preimage
+///   (`varint(chain_id) || DOMAIN_TX || body`);
+/// - signing goes through `tnet_core::keys::sign_checked` (sign + immediate
+///   self-verification, fail-closed on `SelfVerifyFailed`);
+/// - `fee` is pinned to 0 while fee surfaces are fail-closed to zero
+///   (`FEES_ACTIVE = false`; the block assembler rejects anything else, so
+///   no builder takes a fee argument);
+/// - `first_pk = Some(pk)` carries the registry first-spend witness and must
+///   be the signer's own public key (checked locally, fail-closed).
+///
+/// Every builder validates the canonical body via `tx_body_bytes` and the
+/// address version bytes *before* any signing, mirroring the node's decoder
+/// so a malformed tx dies locally instead of on the wire.
+impl TxBuilder {
+    /// Shared tail: canonical-validate the body, sign its preimage with
+    /// self-verification, attach the witness. No network, no side effects.
+    fn finish_v03(sk: &[u8], pk: &[u8], mut tx: TxV03) -> Result<TxV03, Error> {
+        if pk.len() != tnet_core::keys::PK_LEN {
+            return Err(Error::BadTx(format!(
+                "pk length {} != PK_LEN {}",
+                pk.len(),
+                tnet_core::keys::PK_LEN
+            )));
+        }
+        // Canonical body check: these are the exact bytes the node hashes, so
+        // shape errors (zero recipient, ops caps, unknown kind) must fail here.
+        tnet_core::v03::tx_body_bytes(&tx).map_err(Error::BadTx)?;
+        let msg = tx_sign_msg(&tx).map_err(Error::BadTx)?;
+        tx.sig =
+            tnet_core::keys::sign_checked(sk, pk, &msg).map_err(|e| Error::BadTx(e.to_string()))?;
+        Ok(tx)
+    }
+
+    /// Witness policy shared by all v0.3 builders: `first_pk`, when present,
+    /// must be the signer's own public key (the node derives the from-address
+    /// check from exactly this pair).
+    fn first_pk_v03(pk: &[u8], first_pk: Option<&[u8]>) -> Result<Option<Vec<u8>>, Error> {
+        match first_pk {
+            Some(p) if p == pk => Ok(Some(p.to_vec())),
+            Some(_) => Err(Error::BadTx(
+                "first_pk must be the signer's own public key (registry first-spend)".into(),
+            )),
+            None => Ok(None),
+        }
+    }
+
+    /// Address version byte gate (mirrors the node decoder's fail-closed
+    /// `ver == 0x01` check on every 33-byte address).
+    fn check_addr_ver_v03(a: &[u8; 33], what: &str) -> Result<(), Error> {
+        if a[0] != 0x01 {
+            return Err(Error::BadTx(format!(
+                "{what} address ver byte {:02x} != 0x01 (fail-closed)",
+                a[0]
+            )));
+        }
+        Ok(())
+    }
+
+    /// v0.3 stake lock of `amount` at `nonce`.
+    pub fn lock_v03(
+        sk: &[u8],
+        pk: &[u8],
+        amount: u64,
+        nonce: u64,
+        first_pk: Option<&[u8]>,
+    ) -> Result<TxV03, Error> {
+        let witness = Self::first_pk_v03(pk, first_pk)?;
+        Self::finish_v03(
+            sk,
+            pk,
+            TxV03 {
+                kind: TX_KIND_LOCK,
+                from: addr_bytes_of_pk(pk),
+                nonce,
+                fee: 0,
+                to: [0u8; 33],
+                amount,
+                ops: Vec::new(),
+                first_pk: witness,
+                sig: Vec::new(),
+            },
+        )
+    }
+
+    /// v0.3 stake unlock of `amount` at `nonce`.
+    pub fn unlock_v03(
+        sk: &[u8],
+        pk: &[u8],
+        amount: u64,
+        nonce: u64,
+        first_pk: Option<&[u8]>,
+    ) -> Result<TxV03, Error> {
+        let witness = Self::first_pk_v03(pk, first_pk)?;
+        Self::finish_v03(
+            sk,
+            pk,
+            TxV03 {
+                kind: TX_KIND_UNLOCK,
+                from: addr_bytes_of_pk(pk),
+                nonce,
+                fee: 0,
+                to: [0u8; 33],
+                amount,
+                ops: Vec::new(),
+                first_pk: witness,
+                sig: Vec::new(),
+            },
+        )
+    }
+
+    /// v0.3 plain transfer of `amount` to the 33-byte address `to`.
+    /// `first_pk = Some(pk)` marks a registry first spend (address not yet
+    /// registered on-chain); `None` spends from an already-registered address.
+    pub fn send_v03(
+        sk: &[u8],
+        pk: &[u8],
+        to: &[u8; 33],
+        amount: u64,
+        nonce: u64,
+        first_pk: Option<&[u8]>,
+    ) -> Result<TxV03, Error> {
+        Self::check_addr_ver_v03(to, "recipient")?;
+        let witness = Self::first_pk_v03(pk, first_pk)?;
+        Self::finish_v03(
+            sk,
+            pk,
+            TxV03 {
+                kind: TX_KIND_SEND,
+                from: addr_bytes_of_pk(pk),
+                nonce,
+                fee: 0,
+                to: *to,
+                amount,
+                ops: Vec::new(),
+                first_pk: witness,
+                sig: Vec::new(),
+            },
+        )
+    }
+
+    /// v0.3 batch: 1..=256 send/lock/unlock ops under one signature and one
+    /// nonce. Recipient version bytes are checked locally; shape and caps are
+    /// canonical-validated in `finish_v03`.
+    pub fn batch_v03(
+        sk: &[u8],
+        pk: &[u8],
+        ops: &[BatchOp],
+        nonce: u64,
+        first_pk: Option<&[u8]>,
+    ) -> Result<TxV03, Error> {
+        for op in ops {
+            if let BatchOp::Send { to, .. } = op {
+                Self::check_addr_ver_v03(to, "batch recipient")?;
+            }
+        }
+        let witness = Self::first_pk_v03(pk, first_pk)?;
+        Self::finish_v03(
+            sk,
+            pk,
+            TxV03 {
+                kind: TX_KIND_BATCH,
+                from: addr_bytes_of_pk(pk),
+                nonce,
+                fee: 0,
+                to: [0u8; 33],
+                amount: 0,
+                ops: ops.to_vec(),
+                first_pk: witness,
+                sig: Vec::new(),
+            },
+        )
     }
 }
 
@@ -292,6 +492,249 @@ mod tests {
         match c.submit(&mut tx.clone()) {
             Err(Error::BadTx(m)) => assert!(m.contains("unsigned")),
             other => panic!("expected unsigned guard, got {other:?}"),
+        }
+    }
+
+    // ---- v0.3 construction face ----
+
+    use tnet_core::v03::{
+        assemble_block, decode_block_v03, encode_block_v03, AssembleParams, BodyV03,
+    };
+
+    /// Golden reference side: the same tx assembled directly from tnet-core
+    /// primitives (raw struct literal + `tx_sign_msg` + `sign_checked`), no
+    /// builder involvement.
+    fn golden_reference_v03(sk: &[u8], pk: &[u8], mut tx: TxV03) -> TxV03 {
+        let msg = tx_sign_msg(&tx).unwrap();
+        tx.sig = tnet_core::keys::sign_checked(sk, pk, &msg).unwrap();
+        tx
+    }
+
+    /// GOLDEN GATE: TxBuilder v0.3 output vs the same tx built straight on
+    /// tnet-core primitives must agree byte for byte — canonical preimage,
+    /// witness signature, tx id, and the full block-wire encoding (which
+    /// embeds the canonical tx body + witness segments). The builder output
+    /// must also pass the node's own acceptance path (witness-pk address
+    /// derivation + signature verification, mirroring genesis.rs
+    /// `state_transition`).
+    #[test]
+    fn golden_v03_builder_matches_tnet_core_byte_for_byte() {
+        let (sk, pk, _addr) = kp(3);
+        let from = addr_bytes_of_pk(&pk);
+        let (_, pk_to, _) = kp(4);
+        let to = addr_bytes_of_pk(&pk_to);
+        // display-face stability: the v0.2 string address and the v0.3 bytes
+        // address are the same identity rendered twice.
+        assert_eq!(keys::addr_of_pk(&pk), addr_str(&from));
+
+        // SDK path
+        let sdk_send = TxBuilder::send_v03(&sk, &pk, &to, 123_456, 7, Some(&pk)).unwrap();
+        let sdk_send_reg = TxBuilder::send_v03(&sk, &pk, &to, 1, 8, None).unwrap();
+        let sdk_lock = TxBuilder::lock_v03(&sk, &pk, 5_000, 9, None).unwrap();
+        let sdk_unlock = TxBuilder::unlock_v03(&sk, &pk, 2_500, 10, Some(&pk)).unwrap();
+        let sdk_batch = TxBuilder::batch_v03(
+            &sk,
+            &pk,
+            &[
+                BatchOp::Send { to, amount: 11 },
+                BatchOp::Lock { amount: 22 },
+                BatchOp::Unlock { amount: 33 },
+            ],
+            11,
+            None,
+        )
+        .unwrap();
+
+        // tnet-core path: same fields, raw construction, raw signing
+        let core_send = golden_reference_v03(
+            &sk,
+            &pk,
+            TxV03 {
+                kind: TX_KIND_SEND,
+                from,
+                nonce: 7,
+                fee: 0,
+                to,
+                amount: 123_456,
+                ops: Vec::new(),
+                first_pk: Some(pk.clone()),
+                sig: Vec::new(),
+            },
+        );
+        let core_send_reg = golden_reference_v03(
+            &sk,
+            &pk,
+            TxV03 {
+                kind: TX_KIND_SEND,
+                from,
+                nonce: 8,
+                fee: 0,
+                to,
+                amount: 1,
+                ops: Vec::new(),
+                first_pk: None,
+                sig: Vec::new(),
+            },
+        );
+        let core_lock = golden_reference_v03(
+            &sk,
+            &pk,
+            TxV03 {
+                kind: TX_KIND_LOCK,
+                from,
+                nonce: 9,
+                fee: 0,
+                to: [0u8; 33],
+                amount: 5_000,
+                ops: Vec::new(),
+                first_pk: None,
+                sig: Vec::new(),
+            },
+        );
+        let core_unlock = golden_reference_v03(
+            &sk,
+            &pk,
+            TxV03 {
+                kind: TX_KIND_UNLOCK,
+                from,
+                nonce: 10,
+                fee: 0,
+                to: [0u8; 33],
+                amount: 2_500,
+                ops: Vec::new(),
+                first_pk: Some(pk.clone()),
+                sig: Vec::new(),
+            },
+        );
+        let core_batch = golden_reference_v03(
+            &sk,
+            &pk,
+            TxV03 {
+                kind: TX_KIND_BATCH,
+                from,
+                nonce: 11,
+                fee: 0,
+                to: [0u8; 33],
+                amount: 0,
+                ops: vec![
+                    BatchOp::Send { to, amount: 11 },
+                    BatchOp::Lock { amount: 22 },
+                    BatchOp::Unlock { amount: 33 },
+                ],
+                first_pk: None,
+                sig: Vec::new(),
+            },
+        );
+
+        let pairs = [
+            ("send+first_pk", &sdk_send, &core_send),
+            ("send registered", &sdk_send_reg, &core_send_reg),
+            ("lock", &sdk_lock, &core_lock),
+            ("unlock", &sdk_unlock, &core_unlock),
+            ("batch", &sdk_batch, &core_batch),
+        ];
+        for (name, sdk, core) in pairs {
+            assert_eq!(sdk, core, "{name}: whole-struct equality");
+            assert_eq!(
+                tx_sign_msg(sdk).unwrap(),
+                tx_sign_msg(core).unwrap(),
+                "{name}: canonical preimage bytes"
+            );
+            assert_eq!(sdk.sig, core.sig, "{name}: witness signature bytes");
+            assert_eq!(
+                tx_id_v03(sdk).unwrap(),
+                tx_id_v03(core).unwrap(),
+                "{name}: tx id"
+            );
+        }
+
+        // Full wire: identical assemblies of the two paths encode to the same
+        // block_wire bytes (fee surfaces are still fail-closed to zero).
+        let block_wire_for = |t: &TxV03| {
+            let b = assemble_block(
+                &AssembleParams {
+                    height: 1,
+                    prev: [9u8; 32],
+                    ts: 1_700_000_000,
+                    bits: 20,
+                    miner: from,
+                    state_root: None,
+                    base_fee: 0,
+                    fee_burned: 0,
+                },
+                &BodyV03 {
+                    txs: vec![t.clone()],
+                    seals: Vec::new(),
+                    vouches: Vec::new(),
+                },
+            )
+            .unwrap();
+            encode_block_v03(&b).unwrap()
+        };
+        assert_eq!(
+            block_wire_for(&sdk_send),
+            block_wire_for(&core_send),
+            "block wire bytes embed the tx byte-identically"
+        );
+
+        // Decode roundtrip: the wire form reads back to the very same tx.
+        let wire = block_wire_for(&sdk_send);
+        let back = decode_block_v03(&wire).unwrap();
+        assert_eq!(back.body.txs.len(), 1);
+        assert_eq!(&back.body.txs[0], &sdk_send);
+
+        // Node acceptance path (genesis.rs state_transition mirror):
+        // witness pk derives the from address; the signature verifies over
+        // the canonical preimage under the witness pk.
+        let t = &sdk_send;
+        let witness_pk = t.first_pk.as_ref().unwrap();
+        assert_eq!(addr_bytes_of_pk(witness_pk), t.from);
+        let msg = tx_sign_msg(t).unwrap();
+        assert!(tnet_core::keys::verify(witness_pk, &msg, &t.sig));
+        // unattached witness (registered-address spend) verifies under from's pk
+        let t2 = &core_send_reg;
+        assert!(t2.first_pk.is_none());
+        let msg2 = tx_sign_msg(t2).unwrap();
+        assert!(tnet_core::keys::verify(&pk, &msg2, &t2.sig));
+    }
+
+    /// Local fail-closed gates fire before any signing: bad address version
+    /// bytes, zero recipient, foreign first_pk, wrong key lengths, empty
+    /// batch. Successful outputs carry fee=0 and a full-length witness.
+    #[test]
+    fn v03_builders_fail_closed_before_signing() {
+        let (sk, pk, _addr) = kp(5);
+        let (_, pk2, _a2) = kp(6);
+        let to = addr_bytes_of_pk(&pk2);
+
+        // zero address recipient (canonical body check rejects)
+        assert!(TxBuilder::send_v03(&sk, &pk, &[0u8; 33], 1, 0, None).is_err());
+        // wrong version byte on the recipient
+        let mut bad_to = to;
+        bad_to[0] = 0x02;
+        assert!(TxBuilder::send_v03(&sk, &pk, &bad_to, 1, 0, None).is_err());
+        // batch op with a wrong version byte
+        let bad_op = BatchOp::Send { to: bad_to, amount: 1 };
+        assert!(TxBuilder::batch_v03(&sk, &pk, &[bad_op], 0, None).is_err());
+        // first_pk that is not the signer's own public key
+        assert!(TxBuilder::send_v03(&sk, &pk, &to, 1, 0, Some(&pk2)).is_err());
+        // pk shorter than PK_LEN
+        assert!(TxBuilder::send_v03(&sk, &pk[..10], &to, 1, 0, None).is_err());
+        // sk shorter than SK_LEN (sign_checked maps BadSecretKey to BadTx)
+        assert!(TxBuilder::send_v03(&sk[..100], &pk, &to, 1, 0, None).is_err());
+        // empty batch outside 1..=MAX_BATCH_OPS (canonical validation)
+        assert!(TxBuilder::batch_v03(&sk, &pk, &[], 0, None).is_err());
+
+        // successful outputs: fee pinned to 0, witness is a full ML-DSA-87 sig
+        let out = [
+            TxBuilder::send_v03(&sk, &pk, &to, 1, 0, None).unwrap(),
+            TxBuilder::lock_v03(&sk, &pk, 1, 0, None).unwrap(),
+            TxBuilder::unlock_v03(&sk, &pk, 1, 0, Some(&pk)).unwrap(),
+            TxBuilder::batch_v03(&sk, &pk, &[BatchOp::Lock { amount: 1 }], 0, None).unwrap(),
+        ];
+        for t in out {
+            assert_eq!(t.fee, 0);
+            assert_eq!(t.sig.len(), tnet_core::keys::SIG_LEN);
         }
     }
 }
