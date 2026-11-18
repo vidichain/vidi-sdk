@@ -1,3 +1,8 @@
+// Copyright 2026 The VIDI Project Authors
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 — see the LICENSE file
+// shipped alongside this crate. You may not use this file except in
+// compliance with the License.
 //! Live-fire four-verb + template check against a local vidid-genesis node
 //! (v0.3 RPC face). Ignored by default — bring the node up first, e.g.
 //! (dispatch S5 private port segment 19860/19861; skip_gpu per GPU policy):
