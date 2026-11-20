@@ -544,6 +544,20 @@ impl TxBuilder {
 /// - `first_pk = Some(pk)` carries the registry first-spend witness and must
 ///   be the signer's own public key (checked locally, fail-closed).
 ///
+/// # Fees (batch 34i)
+///
+/// A v0.3 tx pays `max(0, fee − base_fee × tx_weight)` to the miner and
+/// `base_fee × tx_weight` to the burn. `base_fee` adjusts EVERY block by at
+/// most ±max(1, base/8) around a target block weight — so a fee you read at
+/// height h can be stale by the time the tx lands at h+2. Use
+/// [`TxBuilder::send_v03_with_fee`] with an explicit fee: read
+/// `base_fee`/`base_fee_next` off the node's `{"status"}`, then
+/// [`TxBuilder::suggest_fee`] for the exact minimum or
+/// [`TxBuilder::suggest_fee_with_margin`] for a worst-case-move fee that
+/// overpays into the tip rather than under-signing (under-signing is
+/// rejected fail-closed by the node; the excess fee is a tip and is never
+/// lost). Do NOT hardcode `fee: 0` — a fee-activated chain rejects it.
+///
 /// Every builder validates the canonical body via `tx_body_bytes` and the
 /// address version bytes *before* any signing, mirroring the node's decoder
 /// so a malformed tx dies locally instead of on the wire.
@@ -705,6 +719,69 @@ impl TxBuilder {
                 sig: Vec::new(),
             },
         )
+    }
+
+    /// v0.3 plain transfer with an EXPLICIT fee (batch 34i M2a). The fee is
+    /// never guessed here: the caller reads `base_fee` / `base_fee_next` off
+    /// the node's `{"status"}` face and decides (see [`TxBuilder::suggest_fee`]).
+    /// Under-signing is fail-closed at the node ("fee N below base charge M")
+    /// — the tx dies locally-on-the-wire, never half-applies.
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_v03_with_fee(
+        sk: &[u8],
+        pk: &[u8],
+        to: &[u8; 33],
+        amount: u64,
+        fee: u64,
+        nonce: u64,
+        first_pk: Option<&[u8]>,
+    ) -> Result<TxV03, Error> {
+        Self::check_addr_ver_v03(to, "recipient")?;
+        let witness = Self::first_pk_v03(pk, first_pk)?;
+        Self::finish_v03(
+            sk,
+            pk,
+            TxV03 {
+                kind: TX_KIND_SEND,
+                from: addr_bytes_of_pk(pk),
+                nonce,
+                fee,
+                to: *to,
+                amount,
+                ops: Vec::new(),
+                first_pk: witness,
+                sig: Vec::new(),
+            },
+        )
+    }
+
+    /// The MINIMAL fee a v0.3 send of this shape pays at `base_fee`:
+    /// `base_fee × tx_weight(tx)` — exactly the node's base charge; a fee
+    /// below it is rejected, a fee equal to it pays zero tip.
+    pub fn suggest_fee(base_fee: u64, tx: &TxV03) -> Result<u64, Error> {
+        let w = tnet_core::v03::tx_weight(tx).map_err(Error::BadTx)?;
+        base_fee
+            .checked_mul(w)
+            .ok_or_else(|| Error::BadTx("base_fee × tx_weight overflow".into()))
+    }
+
+    /// The fee to sign with when the tx may land `blocks` heights AFTER the
+    /// height whose `base_fee` you read: `suggest_fee` for the base fee
+    /// `blocks × ±1/8` steps ahead (the schedule moves at most one-eighth of
+    /// the current base per block, so this is the smallest fee that stays
+    /// payable on the worst-case move). OVERPAYS when the schedule moves the
+    /// other way — the excess is the miner's tip, never lost. Rationale and
+    /// the ±1/8 bound live in the SDK docs (see `suggest_fee_with_margin`'s
+    /// doc above the impl and the `sdk` README section on fees).
+    pub fn suggest_fee_with_margin(base_fee: u64, tx: &TxV03, blocks: u64) -> Result<u64, Error> {
+        let minimal = Self::suggest_fee(base_fee, tx)?;
+        let step = 1.max(base_fee / 8);
+        let grown = base_fee.saturating_add(step.saturating_mul(blocks)).min(tnet_core::v03::FEE_BASE_CAP);
+        let w = tnet_core::v03::tx_weight(tx).map_err(Error::BadTx)?;
+        let worst = grown
+            .checked_mul(w)
+            .ok_or_else(|| Error::BadTx("base_fee × tx_weight overflow".into()))?;
+        Ok(minimal.max(worst))
     }
 }
 
