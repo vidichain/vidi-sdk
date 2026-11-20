@@ -547,12 +547,13 @@ impl TxBuilder {
 /// # Fees (batch 34i)
 ///
 /// A v0.3 tx pays `max(0, fee − base_fee × tx_weight)` to the miner and
-/// `base_fee × tx_weight` to the burn. `base_fee` adjusts EVERY block by at
-/// most ±max(1, base/8) around a target block weight — so a fee you read at
-/// height h can be stale by the time the tx lands at h+2. Use
-/// [`TxBuilder::send_v03_with_fee`] with an explicit fee: read
+/// `base_fee × tx_weight` to the burn. `base_fee` adjusts EVERY block by up
+/// to ±max(1, base/8) COMPOUNDED (each block moves from the previous block's
+/// base, so 2 blocks can move it ~2.125×) around a target block weight — a
+/// fee you read at height h can be stale by the time the tx lands at h+2.
+/// Use [`TxBuilder::send_v03_with_fee`] with an explicit fee: read
 /// `base_fee`/`base_fee_next` off the node's `{"status"}`, then
-/// [`TxBuilder::suggest_fee`] for the exact minimum or
+/// [`TxBuilder::suggest_fee`] for the exact current minimum or
 /// [`TxBuilder::suggest_fee_with_margin`] for a worst-case-move fee that
 /// overpays into the tip rather than under-signing (under-signing is
 /// rejected fail-closed by the node; the excess fee is a tip and is never
@@ -766,21 +767,28 @@ impl TxBuilder {
     }
 
     /// The fee to sign with when the tx may land `blocks` heights AFTER the
-    /// height whose `base_fee` you read: `suggest_fee` for the base fee
-    /// `blocks × ±1/8` steps ahead (the schedule moves at most one-eighth of
-    /// the current base per block, so this is the smallest fee that stays
-    /// payable on the worst-case move). OVERPAYS when the schedule moves the
-    /// other way — the excess is the miner's tip, never lost. Rationale and
-    /// the ±1/8 bound live in the SDK docs (see `suggest_fee_with_margin`'s
-    /// doc above the impl and the `sdk` README section on fees).
+    /// height whose `base_fee` you read. The schedule COMPOUNDS: each block
+    /// moves the base by up to ±max(1, base/8) from the PREVIOUS block's
+    /// base, so the worst-case walk is `next_base_fee` iterated `blocks`
+    /// times over the over-target arm (with the FEE_BASE_CAP clamp), and the
+    /// fee is that worst-case base × tx_weight. OVERPAYS when the schedule
+    /// moves the other way — the excess is the miner's tip, never lost.
+    /// Under-signing is fail-closed at the node; see
+    /// [`TxBuilder::suggest_fee`] for the exact current minimum. The ±1/8
+    /// bound rationale lives in the TxBuilder docs above.
     pub fn suggest_fee_with_margin(base_fee: u64, tx: &TxV03, blocks: u64) -> Result<u64, Error> {
-        let minimal = Self::suggest_fee(base_fee, tx)?;
-        let step = 1.max(base_fee / 8);
-        let grown = base_fee.saturating_add(step.saturating_mul(blocks)).min(tnet_core::v03::FEE_BASE_CAP);
+        // the compound worst-case walk: each block grows by max(1, cur/8)
+        // from the PREVIOUS block's base (over-target arm every step), with
+        // the cap clamp inside next_base_fee
+        let mut worst_base = base_fee;
+        for _ in 0..blocks {
+            worst_base = tnet_core::v03::next_base_fee(worst_base, u64::MAX);
+        }
         let w = tnet_core::v03::tx_weight(tx).map_err(Error::BadTx)?;
-        let worst = grown
+        let worst = worst_base
             .checked_mul(w)
             .ok_or_else(|| Error::BadTx("base_fee × tx_weight overflow".into()))?;
+        let minimal = Self::suggest_fee(base_fee, tx)?;
         Ok(minimal.max(worst))
     }
 }
