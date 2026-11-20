@@ -169,6 +169,14 @@ impl NodeClient {
         parse_pool(&v)
     }
 
+    /// The node's `{"status"}` read-only face — the producer-side fee intake
+    /// input (batch 34i M2b): `status.status.base_fee` is the CURRENT base
+    /// fee (0 = fees inactive) and `base_fee_next` the schedule's demand for
+    /// the next height. Feed it to [`TxBuilder::fee_from_status`].
+    pub fn status(&self) -> Result<Value, Error> {
+        self.call(json!({"status": null}))
+    }
+
     /// Submit a signed v0.3 transaction and return its tx id (hex32) on
     /// acceptance. `tx` must be a [`TxV03`] — an encode_tx_v03 product;
     /// build with [`TxBuilder`]. A `duplicate` answer means the tx is
@@ -722,6 +730,41 @@ impl TxBuilder {
         )
     }
 
+    /// v0.3 batch with an EXPLICIT fee (batch 34i M2b) — the batch face of
+    /// [`TxBuilder::send_v03_with_fee`]. A batch pays its own size: the
+    /// weight covers every op, which is exactly the §6.2 anti-bloat pricing.
+    /// The fee is preimage input, set before signing.
+    pub fn batch_v03_with_fee(
+        sk: &[u8],
+        pk: &[u8],
+        ops: &[BatchOp],
+        fee: u64,
+        nonce: u64,
+        first_pk: Option<&[u8]>,
+    ) -> Result<TxV03, Error> {
+        for op in ops {
+            if let BatchOp::Send { to, .. } = op {
+                Self::check_addr_ver_v03(to, "batch recipient")?;
+            }
+        }
+        let witness = Self::first_pk_v03(pk, first_pk)?;
+        Self::finish_v03(
+            sk,
+            pk,
+            TxV03 {
+                kind: TX_KIND_BATCH,
+                from: addr_bytes_of_pk(pk),
+                nonce,
+                fee,
+                to: [0u8; 33],
+                amount: 0,
+                ops: ops.to_vec(),
+                first_pk: witness,
+                sig: Vec::new(),
+            },
+        )
+    }
+
     /// v0.3 plain transfer with an EXPLICIT fee (batch 34i M2a). The fee is
     /// never guessed here: the caller reads `base_fee` / `base_fee_next` off
     /// the node's `{"status"}` face and decides (see [`TxBuilder::suggest_fee`]).
@@ -790,6 +833,61 @@ impl TxBuilder {
             .ok_or_else(|| Error::BadTx("base_fee × tx_weight overflow".into()))?;
         let minimal = Self::suggest_fee(base_fee, tx)?;
         Ok(minimal.max(worst))
+    }
+
+    /// The fee a PRODUCER signs with, from the node's `{"status"}` face
+    /// (batch 34i M2b step 2 — the one uniform formula every app uses; no
+    /// app invents its own):
+    ///
+    /// - `status.status.base_fee == 0` → fees are INACTIVE (the Forks table
+    ///   has not activated): the fee is 0, byte-identical to the pre-fee
+    ///   era. The apps never gate on their own constants — the node's base
+    ///   fee IS the activation signal, and wallets/apps follow it.
+    /// - otherwise → a FIXED-POINT walk: set `tx.fee = worst_base ×
+    ///   tx_weight(tx)` and re-run until it stops moving (the fee's own
+    ///   varint length feeds the weight, so the charge is defined by the
+    ///   FINAL tx — the node prices it the same way). Converges in <= 3
+    ///   iterations (varint growth is at most two bytes). `tx` is left with
+    ///   that fee; sign it AFTER this call.
+    ///
+    /// `status` is the parsed `{"status":null}` answer; a missing/zero
+    /// `base_fee` key degrades to 0 (fail-closed to the cheap side — an app
+    /// that cannot see the fee never underpays a real one, it just pays
+    /// what the legacy era paid).
+    pub fn fee_from_status(
+        status: &serde_json::Value,
+        tx: &mut TxV03,
+        blocks: u64,
+    ) -> Result<u64, Error> {
+        let base_fee = status
+            .pointer("/status/base_fee")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        if base_fee == 0 {
+            tx.fee = 0;
+            return Ok(0);
+        }
+        // the worst-case base `blocks` heights out (compound ±1/8 walk, cap-clamped)
+        let mut worst_base = base_fee;
+        for _ in 0..blocks {
+            worst_base = tnet_core::v03::next_base_fee(worst_base, u64::MAX);
+        }
+        // fixed point: the fee's own varint length feeds tx_weight
+        let mut fee = worst_base
+            .checked_mul(tnet_core::v03::tx_weight(tx).map_err(Error::BadTx)?)
+            .ok_or_else(|| Error::BadTx("base_fee × tx_weight overflow".into()))?;
+        for _ in 0..3 {
+            tx.fee = fee;
+            let w = tnet_core::v03::tx_weight(tx).map_err(Error::BadTx)?;
+            let charge = worst_base
+                .checked_mul(w)
+                .ok_or_else(|| Error::BadTx("base_fee × tx_weight overflow".into()))?;
+            if charge == fee {
+                return Ok(fee);
+            }
+            fee = charge;
+        }
+        Ok(fee)
     }
 }
 
