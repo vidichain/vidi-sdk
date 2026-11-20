@@ -452,8 +452,10 @@ impl TxBuilder {
     // itself: invisible from outside, and the deprecated methods below call
     // it under #[allow(deprecated)])
     fn finish(sk: &[u8], mut tx: Tx) -> Result<Tx, Error> {
-        let sig =
-            tnet_core::keys::sign(sk, canonical_preimage(&tx).as_bytes()).map_err(Error::BadTx)?;
+        // frozen v0.2 context (batch 34d): the deprecated builders produce
+        // frozen-audit material, never v0.3-network signatures
+        let sig = tnet_core::keys::sign_v02(sk, canonical_preimage(&tx).as_bytes())
+            .map_err(Error::BadTx)?;
         tx.sig = tnet_core::tx::hex(&sig);
         Ok(tx)
     }
