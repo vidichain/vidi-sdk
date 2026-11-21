@@ -843,12 +843,12 @@ impl TxBuilder {
     ///   has not activated): the fee is 0, byte-identical to the pre-fee
     ///   era. The apps never gate on their own constants — the node's base
     ///   fee IS the activation signal, and wallets/apps follow it.
-    /// - otherwise → a FIXED-POINT walk: set `tx.fee = worst_base ×
-    ///   tx_weight(tx)` and re-run until it stops moving (the fee's own
-    ///   varint length feeds the weight, so the charge is defined by the
-    ///   FINAL tx — the node prices it the same way). Converges in <= 3
-    ///   iterations (varint growth is at most two bytes). `tx` is left with
-    ///   that fee; sign it AFTER this call.
+    /// - otherwise → a FIXED-POINT price via the shared
+    ///   `tnet_core::v03::min_fee_at` (34k-fix F1: ONE implementation with
+    ///   the node's admission-floor error face — the fee's own varint length
+    ///   feeds the weight, so the charge is defined by the FINAL tx; the
+    ///   node prices and quotes it identically). `tx` is left with that
+    ///   fee; sign it AFTER this call.
     ///
     /// `status` is the parsed `{"status":null}` answer. A PRESENT zero
     /// `base_fee` means fees are INACTIVE (the legacy era — the fee is 0).
@@ -882,21 +882,10 @@ impl TxBuilder {
         for _ in 0..blocks {
             worst_base = tnet_core::v03::next_base_fee(worst_base, u64::MAX);
         }
-        // fixed point: the fee's own varint length feeds tx_weight
-        let mut fee = worst_base
-            .checked_mul(tnet_core::v03::tx_weight(tx).map_err(Error::BadTx)?)
-            .ok_or_else(|| Error::BadTx("base_fee × tx_weight overflow".into()))?;
-        for _ in 0..3 {
-            tx.fee = fee;
-            let w = tnet_core::v03::tx_weight(tx).map_err(Error::BadTx)?;
-            let charge = worst_base
-                .checked_mul(w)
-                .ok_or_else(|| Error::BadTx("base_fee × tx_weight overflow".into()))?;
-            if charge == fee {
-                return Ok(fee);
-            }
-            fee = charge;
-        }
+        // fixed point via the shared helper (the fee's own varint growth
+        // absorbed; 34k-fix F1 — the node's floor quotes the SAME number)
+        let fee = tnet_core::v03::min_fee_at(worst_base, tx).map_err(Error::BadTx)?;
+        tx.fee = fee;
         Ok(fee)
     }
 }
@@ -1318,5 +1307,38 @@ mod tests {
             assert_eq!(t.fee, 0);
             assert_eq!(t.sig.len(), tnet_core::keys::SIG_LEN);
         }
+    }
+
+    // batch 34k-fix F1 guard: the SDK price and the node floor's quoted
+    // minimum are ONE implementation — fee_from_status(base, blocks=0) must
+    // equal tnet_core::v03::min_fee_at(base, tx) for the same shape. A drift
+    // here would make the admission floor's guidance disagree with the
+    // producer's pricing (the client fills `minimum`, re-signs, and gets
+    // rejected anyway).
+    #[test]
+    fn fee_from_status_equals_the_floor_minimum() {
+        let (sk, pk, _a) = kp(9);
+        let (_, pk2, _a2) = kp(10);
+        let mut tx =
+            TxBuilder::send_v03(&sk, &pk, &addr_bytes_of_pk(&pk2), 5_000, 0, Some(&pk)).unwrap();
+        let status = serde_json::json!({"status": {"base_fee": 1000u64, "base_fee_next": 875u64}});
+        let priced = TxBuilder::fee_from_status(&status, &mut tx, 0).unwrap();
+        assert_eq!(tx.fee, priced, "tx is left with the priced fee");
+        let min = tnet_core::v03::min_fee_at(1000, &tx).unwrap();
+        assert_eq!(
+            priced, min,
+            "SDK price must equal the node floor's quoted minimum"
+        );
+        // the fixed-point property that motivates the iteration: the price
+        // at the FINAL weight is a genuine fixed point (fee == base × w(fee))
+        let w = tnet_core::v03::tx_weight(&tx).unwrap();
+        assert_eq!(priced, 1000u64.saturating_mul(w));
+        // the inactive face stays byte-zero (the activation signal is the
+        // node's own base_fee, unchanged by the refactor)
+        let mut tx2 =
+            TxBuilder::send_v03(&sk, &pk, &addr_bytes_of_pk(&pk2), 5_000, 0, Some(&pk)).unwrap();
+        let zero = serde_json::json!({"status": {"base_fee": 0u64}});
+        assert_eq!(TxBuilder::fee_from_status(&zero, &mut tx2, 0).unwrap(), 0);
+        assert_eq!(tx2.fee, 0);
     }
 }
