@@ -850,10 +850,13 @@ impl TxBuilder {
     ///   iterations (varint growth is at most two bytes). `tx` is left with
     ///   that fee; sign it AFTER this call.
     ///
-    /// `status` is the parsed `{"status":null}` answer; a missing/zero
-    /// `base_fee` key degrades to 0 (fail-closed to the cheap side — an app
-    /// that cannot see the fee never underpays a real one, it just pays
-    /// what the legacy era paid).
+    /// `status` is the parsed `{"status":null}` answer. A PRESENT zero
+    /// `base_fee` means fees are INACTIVE (the legacy era — the fee is 0).
+    /// A MISSING (or non-integer) `base_fee` key is UNPRICEABLE, not zero:
+    /// this returns an error and the caller should report it — an app that
+    /// cannot see the fee has no honest way to pay one, and guessing 0 on a
+    /// paying chain is a guaranteed acceptance rejection (the fail-open
+    /// direction).
     pub fn fee_from_status(
         status: &serde_json::Value,
         tx: &mut TxV03,
@@ -862,7 +865,14 @@ impl TxBuilder {
         let base_fee = status
             .pointer("/status/base_fee")
             .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0);
+            .ok_or_else(|| {
+                Error::BadTx(
+                    "the status face carries no base_fee key — this node cannot \
+                     price txs (needs node >= v0.3 with the fee face); refusing \
+                     to guess a fee"
+                        .into(),
+                )
+            })?;
         if base_fee == 0 {
             tx.fee = 0;
             return Ok(0);
