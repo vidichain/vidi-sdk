@@ -1340,5 +1340,16 @@ mod tests {
         let zero = serde_json::json!({"status": {"base_fee": 0u64}});
         assert_eq!(TxBuilder::fee_from_status(&zero, &mut tx2, 0).unwrap(), 0);
         assert_eq!(tx2.fee, 0);
+        // batch 34l L1: a hostile status face (base near u64::MAX) is an
+        // ERR, never a silent Ok(u64::MAX) saturation
+        let mut tx3 =
+            TxBuilder::send_v03(&sk, &pk, &addr_bytes_of_pk(&pk2), 5_000, 0, Some(&pk)).unwrap();
+        let hostile = serde_json::json!({"status": {"base_fee": u64::MAX}});
+        let e = TxBuilder::fee_from_status(&hostile, &mut tx3, 0)
+            .expect_err("an overflowing status face must be refused, not priced");
+        assert!(
+            e.to_string().contains("min fee overflow"),
+            "typed overflow refusal: {e}"
+        );
     }
 }
