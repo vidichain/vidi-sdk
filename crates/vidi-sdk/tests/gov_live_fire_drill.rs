@@ -221,22 +221,20 @@ fn gov_kinds_rejected_verbatim_on_live_replica() {
 
     // contrast: a plain send from the SAME key pools fine — the door is
     // gov-specific (proves the refusals are the gov gate, not a dead node).
-    // Pricing note (fresh-chain edge, reported not fixed): on a brand-new
-    // chain the status face's CURRENT base_fee is still 0 (inactive face)
-    // while the schedule already demands base_fee_next for the next height,
-    // so fee_from_status short-circuits to 0 and the node's admission floor
-    // refuses it. The drill prices at the next height's base through
-    // tnet-core's min_fee_at — the ONE implementation the floor itself uses.
+    // 34z-4: priced through the SDK's own `fee_from_status` — the exact
+    // producer path of launch day: real fresh-chain status face (tip
+    // base_fee still 0, base_fee_next already 1000) → SDK pricing (the
+    // 34z-3 max-of-both-faces fix, worst-case-walked 2 heights) → the
+    // node's admission floor accepts. End to end, no hand-written pricing.
     let status = client.status().expect("status face");
-    let next_base = status
-        .pointer("/status/base_fee_next")
-        .and_then(serde_json::Value::as_u64)
-        .expect("status face carries base_fee_next");
     let mut send = TxBuilder::send_v03(&sk, &pk, &self_addr, 0, 0, Some(&pk)).expect("build send");
-    let fee =
-        tnet_core::v03::min_fee_at(next_base, &send).unwrap_or_else(|e| panic!("min_fee_at: {e}"));
-    send.fee = fee;
-    println!("contrast send priced: fee={fee} at next base {next_base}");
+    let fee = TxBuilder::fee_from_status(&status, &mut send, 2).expect("price send");
+    assert!(
+        fee > 0,
+        "a fresh-chain status must price, never zero-short-circuit"
+    );
+    assert_eq!(send.fee, fee, "tx is left with the priced fee");
+    println!("contrast send priced via fee_from_status: fee={fee}");
     let send_id = client.submit(&send).expect("contrast send must pool");
     println!("contrast send (zero-amount self-send): pooled tx_id={send_id}");
     assert!(
