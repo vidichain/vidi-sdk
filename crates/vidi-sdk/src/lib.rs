@@ -1002,10 +1002,15 @@ impl TxBuilder {
     /// (batch 34i M2b step 2 — the one uniform formula every app uses; no
     /// app invents its own):
     ///
-    /// - `status.status.base_fee == 0` → fees are INACTIVE (the Forks table
-    ///   has not activated): the fee is 0, byte-identical to the pre-fee
-    ///   era. The apps never gate on their own constants — the node's base
-    ///   fee IS the activation signal, and wallets/apps follow it.
+    /// - `max(base_fee, base_fee_next) == 0` → fees are INACTIVE (the Forks
+    ///   table has not activated): the fee is 0, byte-identical to the
+    ///   pre-fee era. The apps never gate on their own constants — the
+    ///   node's fee faces ARE the activation signal, and wallets/apps
+    ///   follow them. (34z-3: the admission floor charges the NEXT
+    ///   height's base, so a brand-new chain reports a zero tip `base_fee`
+    ///   while the floor already demands `base_fee_next` — the SDK prices
+    ///   at the higher of the two faces and quotes exactly what the floor
+    ///   quotes. A missing `base_fee_next` key reads as 0.)
     /// - otherwise → a FIXED-POINT price via the shared
     ///   `tnet_core::v03::min_fee_at` (34k-fix F1: ONE implementation with
     ///   the node's admission-floor error face — the fee's own varint length
@@ -1013,8 +1018,9 @@ impl TxBuilder {
     ///   node prices and quotes it identically). `tx` is left with that
     ///   fee; sign it AFTER this call.
     ///
-    /// `status` is the parsed `{"status":null}` answer. A PRESENT zero
-    /// `base_fee` means fees are INACTIVE (the legacy era — the fee is 0).
+    /// `status` is the parsed `{"status":null}` answer. Two PRESENT zero
+    /// fee faces (`base_fee` and `base_fee_next` both 0) mean fees are
+    /// INACTIVE (the legacy era — the fee is 0).
     /// A MISSING (or non-integer) `base_fee` key is UNPRICEABLE, not zero:
     /// this returns an error and the caller should report it — an app that
     /// cannot see the fee has no honest way to pay one, and guessing 0 on a
@@ -1036,12 +1042,26 @@ impl TxBuilder {
                         .into(),
                 )
             })?;
-        if base_fee == 0 {
+        // The admission floor charges at the NEXT height's base (the fee
+        // schedule walks from the previous block's base), so on a brand-new
+        // chain the tip header's base_fee is still 0 (the inactive face)
+        // while the floor already demands base_fee_next. Price at the
+        // HIGHER of the two faces so the SDK and the floor quote the same
+        // number (34z-3: the launch-day seam the live-fire drill found).
+        // A missing base_fee_next key (older node face) reads as 0. The
+        // fee is 0 only when BOTH faces are 0 — byte-identical to the
+        // inactive era.
+        let base_fee_next = status
+            .pointer("/status/base_fee_next")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        let base = base_fee.max(base_fee_next);
+        if base == 0 {
             tx.fee = 0;
             return Ok(0);
         }
         // the worst-case base `blocks` heights out (compound ±1/8 walk, cap-clamped)
-        let mut worst_base = base_fee;
+        let mut worst_base = base;
         for _ in 0..blocks {
             worst_base = tnet_core::v03::next_base_fee(worst_base, u64::MAX);
         }
@@ -1519,6 +1539,64 @@ mod tests {
             e.to_string().contains("min fee overflow"),
             "typed overflow refusal: {e}"
         );
+    }
+
+    /// 34z-3: the launch-day seam the live-fire drill found. On a
+    /// brand-new chain the tip header's `base_fee` is still 0 (the
+    /// inactive face) while the admission floor already charges the NEXT
+    /// height's `base_fee_next` — so the SDK prices at max(both faces): a
+    /// fresh-chain status prices exactly like the floor quotes, a genuinely
+    /// inactive face ({0, 0}) stays byte-0, a hostile next face overflows
+    /// instead of silently saturating, and a missing `base_fee_next` key
+    /// (older node face) keeps the legacy zero face.
+    #[test]
+    fn fee_from_status_prices_at_next_height_base() {
+        let (sk, pk, _a) = kp(11);
+        let (_, pk2, _a2) = kp(12);
+        let fresh_tx =
+            || TxBuilder::send_v03(&sk, &pk, &addr_bytes_of_pk(&pk2), 5_000, 0, Some(&pk)).unwrap();
+
+        // (1) fresh-chain face {0, 1000}: prices at the NEXT base — the
+        //     exact number the admission floor quotes (> 0, no zero face)
+        let mut tx = fresh_tx();
+        let fresh = serde_json::json!({"status": {"base_fee": 0u64, "base_fee_next": 1000u64}});
+        let priced = TxBuilder::fee_from_status(&fresh, &mut tx, 0).unwrap();
+        assert!(
+            priced > 0,
+            "a fresh-chain face must price, never zero-short-circuit"
+        );
+        assert_eq!(tx.fee, priced, "tx is left with the priced fee");
+        let floor = tnet_core::v03::min_fee_at(1000, &tx).unwrap();
+        assert_eq!(
+            priced, floor,
+            "SDK price == the floor's own quote at the next base"
+        );
+
+        // (2) genuinely inactive face {0, 0}: byte-0 (continuity with the
+        //     pre-fee era, unchanged behavior)
+        let mut tx2 = fresh_tx();
+        let inactive = serde_json::json!({"status": {"base_fee": 0u64, "base_fee_next": 0u64}});
+        assert_eq!(
+            TxBuilder::fee_from_status(&inactive, &mut tx2, 0).unwrap(),
+            0
+        );
+        assert_eq!(tx2.fee, 0);
+
+        // (3) hostile next face: overflow is a typed ERR, never saturation
+        let mut tx3 = fresh_tx();
+        let hostile = serde_json::json!({"status": {"base_fee": 0u64, "base_fee_next": u64::MAX}});
+        let e = TxBuilder::fee_from_status(&hostile, &mut tx3, 0)
+            .expect_err("an overflowing next face must be refused");
+        assert!(
+            e.to_string().contains("min fee overflow"),
+            "typed overflow refusal: {e}"
+        );
+
+        // (4) missing base_fee_next key (older node face): legacy zero face
+        let mut tx4 = fresh_tx();
+        let legacy = serde_json::json!({"status": {"base_fee": 0u64}});
+        assert_eq!(TxBuilder::fee_from_status(&legacy, &mut tx4, 0).unwrap(), 0);
+        assert_eq!(tx4.fee, 0);
     }
 
     // ---- 34z-1: the governance builder face (tx kinds 4/5/6) ----
