@@ -25,7 +25,7 @@ let tpl = client.template()?;                   // block template for miner-clas
 | item | what it does |
 |---|---|
 | `NodeClient` | v0.3 RPC verbs: `tip` / `acct` / `pool` / `submit` / `template` over newline-JSON TCP |
-| `TxBuilder` | `lock_v03` / `unlock_v03` / `send_v03` / `batch_v03` — builds and ML-DSA-87-signs canonical v0.3 transactions |
+| `TxBuilder` | `lock_v03` / `unlock_v03` / `send_v03` / `batch_v03` plus the governance `gov_propose_v03` / `gov_vote_v03` / `gov_challenge_v03` — builds and ML-DSA-87-signs canonical v0.3 transactions |
 | `keys` | re-exported key helpers (`keypair_from_seed`, `addr_of_pk`, …) |
 | `Error` | typed transport / shape / rejection errors; messages name the field that actually went missing |
 
@@ -43,6 +43,14 @@ let tpl = client.template()?;                   // block template for miner-clas
 - `submit` takes `encode_tx_v03` products (the `TxBuilder::*_v03`
   outputs); a `duplicate` answer counts as success — the tx is already
   pooled, never retried.
+- Governance transactions (kinds 4–6) are wire-valid from the builders
+  but **fail-closed to zero on the chain** until the governance activation
+  height is set — the node refuses them verbatim until then. The propose
+  deposit (1 tVIDI, escrowed from balance), the one-open-proposal-per-
+  parameter rule, and the challenge evidence judgment are the node's
+  decisions; the builders refuse locally only what is knowable locally
+  (unknown or out-of-range governance parameters, malformed evidence
+  shapes).
 - Cross-workspace note: depends on `tnet-core` from the sibling `vidi-node`
   workspace via a relative path (valid within this monorepo).
 

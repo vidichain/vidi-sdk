@@ -69,7 +69,8 @@ pub use tnet_core::tx::{canonical_preimage, tx_id, Tx, TxKind};
 /// protocol.
 pub use tnet_core::v03::{
     addr_bytes_of_pk, addr_str, decode_tx_v03, encode_tx_v03, tx_id_v03, tx_sign_msg, BatchOp,
-    TxV03, TX_KIND_BATCH, TX_KIND_LOCK, TX_KIND_SEND, TX_KIND_UNLOCK,
+    GovOp, HeaderV03, TxV03, VouchV03, TX_KIND_BATCH, TX_KIND_GOV_CHALLENGE, TX_KIND_GOV_PROPOSE,
+    TX_KIND_GOV_VOTE, TX_KIND_LOCK, TX_KIND_SEND, TX_KIND_UNLOCK,
 };
 
 /// Raised-level error: transport failures and node-side `{"err": …}`
@@ -550,7 +551,16 @@ impl TxBuilder {
 ///   (`FEES_ACTIVE = false`; the block assembler rejects anything else, so
 ///   no builder takes a fee argument);
 /// - `first_pk = Some(pk)` carries the registry first-spend witness and must
-///   be the signer's own public key (checked locally, fail-closed).
+///   be the signer's own public key (checked locally, fail-closed);
+/// - the governance builders (`gov_propose_v03` / `gov_vote_v03` /
+///   `gov_challenge_v03`, tx kinds 4–6) carry kind-selective payloads per
+///   PROTOCOL §1.5: the propose judgment IS tnet-core's own `gov_param_set`
+///   (unknown id / out-of-range bps refuse verbatim — never a
+///   re-implementation), the vote byte is strictly 0x00/0x01 by
+///   construction, and the challenge validates the four length-prefixed
+///   segments at construction. Chain-side admission (governance activation,
+///   the 1 tVIDI propose deposit, one open proposal per parameter) stays
+///   the node's judgment — see the method docs.
 ///
 /// # Fees (batch 34i)
 ///
@@ -799,6 +809,153 @@ impl TxBuilder {
                 amount,
                 ops: Vec::new(),
                 gov: None,
+                first_pk: witness,
+                sig: Vec::new(),
+            },
+        )
+    }
+
+    /// v0.3 governance proposal (tx kind 4): propose changing governable
+    /// parameter `param_id` to `new_value` bps. The proposal's on-chain id
+    /// is this tx's own tx_id — save it; that is what a vote names.
+    ///
+    /// Local fail-closed gate: the flip is judged by tnet-core's own
+    /// [`tnet_core::gov::gov_param_set`] — the EXACT production judgment —
+    /// so an unknown parameter id or an out-of-range bps value refuses to
+    /// sign with the same text the chain would apply ("unknown gov param
+    /// id" / "gov param value out of range"). The governable set is exactly
+    /// the three C1 bps parameters (ids 0..=2, each [0, 5000]); nothing
+    /// else is reachable by design (red line 1).
+    ///
+    /// State-dependent admission is the node's business, not re-invented
+    /// here: governance must be active (`GOV_ACTIVATION_HEIGHT` — until it
+    /// is set, every governance tx is refused verbatim, "gov txs are
+    /// fail-closed to zero until governance activates"), the proposer's
+    /// BALANCE must cover [`tnet_core::gov::GOV_PROPOSAL_DEPOSIT`] (1
+    /// tVIDI, escrowed from balances never locked stake — returned on pass,
+    /// burned on fail), and no open proposal for the same parameter may
+    /// exist. The fee is pinned to 0 like the other non-fee builders.
+    pub fn gov_propose_v03(
+        sk: &[u8],
+        pk: &[u8],
+        param_id: u8,
+        new_value: u16,
+        nonce: u64,
+        first_pk: Option<&[u8]>,
+    ) -> Result<TxV03, Error> {
+        // one implementation of the parameter judgment — the state machine's
+        // own function, so this face and the chain cannot drift apart
+        tnet_core::gov::gov_param_set(&tnet_core::gov::GovParams::default(), param_id, new_value)
+            .map_err(Error::BadTx)?;
+        let witness = Self::first_pk_v03(pk, first_pk)?;
+        Self::finish_v03(
+            sk,
+            pk,
+            TxV03 {
+                kind: TX_KIND_GOV_PROPOSE,
+                from: addr_bytes_of_pk(pk),
+                nonce,
+                fee: 0,
+                to: [0u8; 33],
+                amount: 0,
+                ops: Vec::new(),
+                gov: Some(GovOp::Propose {
+                    param_id,
+                    new_value,
+                }),
+                first_pk: witness,
+                sig: Vec::new(),
+            },
+        )
+    }
+
+    /// v0.3 governance vote (tx kind 5): vote `yes` or `no` on the open
+    /// proposal `proposal_id` — the tx_id of the PROPOSE tx that opened it
+    /// (hex32 on the RPC surface, 32 raw bytes here).
+    ///
+    /// The wire `yes` byte is strictly 0x00 or 0x01 by construction (a bool
+    /// has no third state); the node's decoder refuses every other byte
+    /// without coercion ("gov vote yes byte must be 0x00 or 0x01"), so this
+    /// face can never emit a vote byte the encoder did not write. Voting
+    /// weight is the voter's CURRENT locked stake at finalization — voting
+    /// then unlocking zeroes the weight (34j-B3 ruling). Whether the
+    /// proposal is open and its window unexpired is the node's judgment.
+    pub fn gov_vote_v03(
+        sk: &[u8],
+        pk: &[u8],
+        proposal_id: &[u8; 32],
+        yes: bool,
+        nonce: u64,
+        first_pk: Option<&[u8]>,
+    ) -> Result<TxV03, Error> {
+        let witness = Self::first_pk_v03(pk, first_pk)?;
+        Self::finish_v03(
+            sk,
+            pk,
+            TxV03 {
+                kind: TX_KIND_GOV_VOTE,
+                from: addr_bytes_of_pk(pk),
+                nonce,
+                fee: 0,
+                to: [0u8; 33],
+                amount: 0,
+                ops: Vec::new(),
+                gov: Some(GovOp::Vote {
+                    proposal_id: *proposal_id,
+                    yes,
+                }),
+                first_pk: witness,
+                sig: Vec::new(),
+            },
+        )
+    }
+
+    /// v0.3 vouch-equivocation challenge (tx kind 6): submit two (header,
+    /// vouch) pairs proving one signer vouched for two DIFFERENT blocks at
+    /// the SAME target height. The evidence is SELF-CONTAINED — the headers
+    /// bind the target height and recompute both §2.0 block hashes — so the
+    /// challenge carries no expiry and the verdict does not depend on the
+    /// canonical chain still holding the blocks. The submitter is the
+    /// challenger: on conviction the challenger earns the challenger-share
+    /// reward out of the slash.
+    ///
+    /// The shape gate runs at construction: each segment must encode as a
+    /// canonical standalone face (`encode_header_v03` / `encode_vouch_v03`
+    /// inside `tx_body_bytes`), so a malformed header or an ill-formed vouch
+    /// signature dies locally before any signing — the wire carries four
+    /// length-prefixed segments in order (header_a, vouch_a, header_b,
+    /// vouch_b), decoded back exactly. The evidence JUDGMENT
+    /// (`check_vouch_equivocation`'s seven rules) is the chain's business at
+    /// apply time; this builder transports evidence, it does not judge it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn gov_challenge_v03(
+        sk: &[u8],
+        pk: &[u8],
+        header_a: &HeaderV03,
+        vouch_a: &VouchV03,
+        header_b: &HeaderV03,
+        vouch_b: &VouchV03,
+        nonce: u64,
+        first_pk: Option<&[u8]>,
+    ) -> Result<TxV03, Error> {
+        let witness = Self::first_pk_v03(pk, first_pk)?;
+        Self::finish_v03(
+            sk,
+            pk,
+            TxV03 {
+                kind: TX_KIND_GOV_CHALLENGE,
+                from: addr_bytes_of_pk(pk),
+                nonce,
+                fee: 0,
+                to: [0u8; 33],
+                amount: 0,
+                ops: Vec::new(),
+                gov: Some(GovOp::Challenge {
+                    header_a: header_a.clone(),
+                    vouch_a: vouch_a.clone(),
+                    header_b: header_b.clone(),
+                    vouch_b: vouch_b.clone(),
+                }),
                 first_pk: witness,
                 sig: Vec::new(),
             },
@@ -1362,5 +1519,344 @@ mod tests {
             e.to_string().contains("min fee overflow"),
             "typed overflow refusal: {e}"
         );
+    }
+
+    // ---- 34z-1: the governance builder face (tx kinds 4/5/6) ----
+    //
+    // The builders are thin, byte-exact wrappers over tnet-core's own wire
+    // types; these pins prove zero drift in both directions: builder output
+    // == raw tnet-core construction (struct, preimage, witness, id), the
+    // wire face reads back byte-identically, and the golden payload bytes
+    // move if any layout byte ever moves.
+
+    use tnet_core::gov::{GOV_PARAM_CHALLENGER_SHARE_BPS, GOV_PARAM_VOUCH_SLASH_BPS};
+    use tnet_core::v03::{
+        encode_header_v03, encode_vouch_v03, header_hash_v03, sign_vouch, UnitV03,
+    };
+
+    /// Deterministic equivocation-style evidence fixture (mirrors the
+    /// tnet-core challenge fixtures): two same-height headers with different
+    /// prevs (so their §2.0 hashes differ) and one signer's honest vouches
+    /// over each.
+    fn challenge_evidence() -> (HeaderV03, VouchV03, HeaderV03, VouchV03) {
+        let (sk, pk) = keys::keypair_from_seed(&[0xC1u8; 32]);
+        let signer = addr_bytes_of_pk(&pk);
+        let mk_header = |prev_byte: u8| HeaderV03 {
+            height: 77,
+            prev: [prev_byte; 32],
+            ts: 1_700_000_077,
+            bits: 4,
+            unit: UnitV03 {
+                seed: [prev_byte; 32],
+                nonce: 0,
+                prompt_sha: [0u8; 32],
+                toks: vec![0, 0, 0, 0],
+                logits_digest: [0u8; 32],
+                pow_digest: [0u8; 32],
+            },
+            miner: {
+                let mut m = [0u8; 33];
+                m[0] = 0x01;
+                for b in m.iter_mut().skip(1) {
+                    *b = 0x71;
+                }
+                m
+            },
+            tx_count: 0,
+            tx_root: [0u8; 32],
+            state_root: None,
+            seals_count: 0,
+            seals_root: [0u8; 32],
+            vouches_count: 0,
+            vouches_root: [0u8; 32],
+            base_fee: 0,
+            fee_burned: 0,
+        };
+        let ha = mk_header(1);
+        let hb = mk_header(2);
+        let mut va = VouchV03 {
+            signer,
+            block_hash: header_hash_v03(&ha).expect("hash a"),
+            sig: Vec::new(),
+        };
+        sign_vouch(&sk, &pk, &mut va).expect("sign a");
+        let mut vb = VouchV03 {
+            signer,
+            block_hash: header_hash_v03(&hb).expect("hash b"),
+            sig: Vec::new(),
+        };
+        sign_vouch(&sk, &pk, &mut vb).expect("sign b");
+        (ha, va, hb, vb)
+    }
+
+    /// Builder output == the same tx built straight on tnet-core primitives,
+    /// for all three gov kinds; each wire face reads back to the very same
+    /// tx, and both vote directions survive the roundtrip. The gov payload
+    /// sits INSIDE the signed preimage and the tx id, so any payload byte
+    /// moves the witness and the id (covered here via the byte-equality
+    /// against the raw constructions).
+    #[test]
+    fn gov_builders_match_tnet_core_and_roundtrip() {
+        let (sk, pk, _a) = kp(3);
+        let (sk4, pk4, _a4) = kp(4);
+
+        let sdk_propose =
+            TxBuilder::gov_propose_v03(&sk, &pk, GOV_PARAM_CHALLENGER_SHARE_BPS, 2_500, 3, None)
+                .unwrap();
+        let sdk_vote = TxBuilder::gov_vote_v03(&sk4, &pk4, &[0xABu8; 32], true, 4, None).unwrap();
+        let sdk_vote_no =
+            TxBuilder::gov_vote_v03(&sk4, &pk4, &[0xCDu8; 32], false, 5, None).unwrap();
+        let (ha, va, hb, vb) = challenge_evidence();
+        let sdk_ch = TxBuilder::gov_challenge_v03(&sk, &pk, &ha, &va, &hb, &vb, 9, None).unwrap();
+
+        let core_propose = golden_reference_v03(
+            &sk,
+            &pk,
+            TxV03 {
+                kind: TX_KIND_GOV_PROPOSE,
+                from: addr_bytes_of_pk(&pk),
+                nonce: 3,
+                fee: 0,
+                to: [0u8; 33],
+                amount: 0,
+                ops: Vec::new(),
+                gov: Some(GovOp::Propose {
+                    param_id: GOV_PARAM_CHALLENGER_SHARE_BPS,
+                    new_value: 2_500,
+                }),
+                first_pk: None,
+                sig: Vec::new(),
+            },
+        );
+        let core_vote = golden_reference_v03(
+            &sk4,
+            &pk4,
+            TxV03 {
+                kind: TX_KIND_GOV_VOTE,
+                from: addr_bytes_of_pk(&pk4),
+                nonce: 4,
+                fee: 0,
+                to: [0u8; 33],
+                amount: 0,
+                ops: Vec::new(),
+                gov: Some(GovOp::Vote {
+                    proposal_id: [0xABu8; 32],
+                    yes: true,
+                }),
+                first_pk: None,
+                sig: Vec::new(),
+            },
+        );
+        let core_vote_no = golden_reference_v03(
+            &sk4,
+            &pk4,
+            TxV03 {
+                kind: TX_KIND_GOV_VOTE,
+                from: addr_bytes_of_pk(&pk4),
+                nonce: 5,
+                fee: 0,
+                to: [0u8; 33],
+                amount: 0,
+                ops: Vec::new(),
+                gov: Some(GovOp::Vote {
+                    proposal_id: [0xCDu8; 32],
+                    yes: false,
+                }),
+                first_pk: None,
+                sig: Vec::new(),
+            },
+        );
+        let core_ch = golden_reference_v03(
+            &sk,
+            &pk,
+            TxV03 {
+                kind: TX_KIND_GOV_CHALLENGE,
+                from: addr_bytes_of_pk(&pk),
+                nonce: 9,
+                fee: 0,
+                to: [0u8; 33],
+                amount: 0,
+                ops: Vec::new(),
+                gov: Some(GovOp::Challenge {
+                    header_a: ha.clone(),
+                    vouch_a: va.clone(),
+                    header_b: hb.clone(),
+                    vouch_b: vb.clone(),
+                }),
+                first_pk: None,
+                sig: Vec::new(),
+            },
+        );
+
+        for (name, sdk, core) in [
+            ("propose", &sdk_propose, &core_propose),
+            ("vote", &sdk_vote, &core_vote),
+            ("vote no", &sdk_vote_no, &core_vote_no),
+            ("challenge", &sdk_ch, &core_ch),
+        ] {
+            assert_eq!(sdk, core, "{name}: whole-struct equality");
+            assert_eq!(
+                tx_sign_msg(sdk).unwrap(),
+                tx_sign_msg(core).unwrap(),
+                "{name}: canonical preimage bytes"
+            );
+            assert_eq!(sdk.sig, core.sig, "{name}: witness signature bytes");
+            assert_eq!(
+                tx_id_v03(sdk).unwrap(),
+                tx_id_v03(core).unwrap(),
+                "{name}: tx id"
+            );
+            let back = decode_tx_v03(&encode_tx_v03(sdk).unwrap())
+                .unwrap_or_else(|e| panic!("{name}: decode roundtrip: {e}"));
+            assert_eq!(&back, sdk, "{name}: wire face reads back byte-identically");
+        }
+
+        // gov payload weight (§6.2): each governance kind counts as ONE op —
+        // the weight is body length + 64, same as a send.
+        for t in [&sdk_propose, &sdk_vote, &sdk_ch] {
+            let w = tnet_core::v03::tx_weight(t).unwrap();
+            assert_eq!(
+                w,
+                tnet_core::v03::tx_body_bytes(t).unwrap().len() as u64 + 64,
+                "kind {}: gov weight = body + 64",
+                t.kind
+            );
+        }
+    }
+
+    /// Golden pins for the three governance payload faces (PROTOCOL §1.5).
+    /// PROPOSE and VOTE pin the FULL canonical body hex; CHALLENGE pins its
+    /// tx id (= sha256 of the body — the ≈9.9 KB body's byte-exactness in
+    /// digest form) plus the four-segment length structure, with the segment
+    /// faces re-encoded independently from the fixture parts. Any layout
+    /// byte that ever moves trips here.
+    #[test]
+    fn gov_golden_payload_bodies() {
+        let (sk, pk, _a) = kp(3);
+        let (sk4, pk4, _a4) = kp(4);
+
+        let propose =
+            TxBuilder::gov_propose_v03(&sk, &pk, GOV_PARAM_CHALLENGER_SHARE_BPS, 2_500, 3, None)
+                .unwrap();
+        let vote = TxBuilder::gov_vote_v03(&sk4, &pk4, &[0xABu8; 32], true, 4, None).unwrap();
+        let (ha, va, hb, vb) = challenge_evidence();
+        let ch = TxBuilder::gov_challenge_v03(&sk, &pk, &ha, &va, &hb, &vb, 9, None).unwrap();
+
+        let body_hex = |t: &TxV03| hex(&tnet_core::v03::tx_body_bytes(t).unwrap());
+
+        assert_eq!(
+            body_hex(&propose),
+            "040196c9cf7e3177a1f1ecab74c0e86f34ac396e51a2a74b3a7929327e5730ae7776030001c409",
+            "gov propose body bytes moved"
+        );
+        assert_eq!(
+            body_hex(&vote),
+            "050121f73cff02ba2a79ee7de6c4813d0487161ddd85219d7365456ecff7286055b10400abababababababababababababababababababababababababababababababab01",
+            "gov vote body bytes moved"
+        );
+        assert_eq!(
+            hex(&tx_id_v03(&ch).unwrap()),
+            "1a99afc5eb7fac9f8b7edc8110916887056fa8006e40d5f729574d0fd791c7e5",
+            "gov challenge body digest moved"
+        );
+
+        // challenge four-segment structure: base (kind 1 + from 33 + nonce 1
+        // + fee varint(0) 1 = 36) + each segment's varint length + face,
+        // re-encoded independently from the fixture parts.
+        let seg_len = |face: &[u8]| {
+            let mut n = face.len();
+            let mut k = 1usize;
+            while n >= 0x80 {
+                n >>= 7;
+                k += 1;
+            }
+            face.len() + k
+        };
+        let expect = 36
+            + seg_len(&encode_header_v03(&ha).unwrap())
+            + seg_len(&encode_vouch_v03(&va).unwrap())
+            + seg_len(&encode_header_v03(&hb).unwrap())
+            + seg_len(&encode_vouch_v03(&vb).unwrap());
+        assert_eq!(
+            tnet_core::v03::tx_body_bytes(&ch).unwrap().len(),
+            expect,
+            "challenge four-segment structure moved"
+        );
+
+        // the vote byte is strictly 0x00/0x01 on the wire, pinned byte-exact
+        let vote_body = tnet_core::v03::tx_body_bytes(&vote).unwrap();
+        assert_eq!(
+            vote_body[vote_body.len() - 1],
+            0x01,
+            "yes=true rides as 0x01"
+        );
+        let vote_no = TxBuilder::gov_vote_v03(&sk4, &pk4, &[0xABu8; 32], false, 4, None).unwrap();
+        let no_body = tnet_core::v03::tx_body_bytes(&vote_no).unwrap();
+        assert_eq!(no_body[no_body.len() - 1], 0x00, "yes=false rides as 0x00");
+    }
+
+    /// Local fail-closed gates, judged by tnet-core's own functions and the
+    /// verbatim production texts; every refusal happens BEFORE any signing.
+    #[test]
+    fn gov_builders_fail_closed_locally() {
+        let (sk, pk, _a) = kp(5);
+        // unknown parameter id: the exact state-machine text
+        for id in [3u8, 42, 255] {
+            let e = TxBuilder::gov_propose_v03(&sk, &pk, id, 1, 0, None).unwrap_err();
+            assert!(
+                matches!(e, Error::BadTx(ref m) if m == "unknown gov param id"),
+                "id {id}: {e:?}"
+            );
+        }
+        // bps bounds are inclusive [0, 5000]; 5001 and above refuse verbatim
+        for (v, ok) in [(0u16, true), (5000, true), (5001, false), (u16::MAX, false)] {
+            match TxBuilder::gov_propose_v03(&sk, &pk, GOV_PARAM_VOUCH_SLASH_BPS, v, 0, None) {
+                Ok(_) => assert!(ok, "value {v} must refuse"),
+                Err(Error::BadTx(m)) => {
+                    assert!(!ok, "value {v} must build");
+                    assert_eq!(
+                        m, "gov param value out of range",
+                        "verbatim production text"
+                    );
+                }
+                Err(e) => panic!("value {v}: unexpected {e:?}"),
+            }
+        }
+        // the largest legal value rides the payload byte-exactly (u16 LE)
+        let t = TxBuilder::gov_propose_v03(&sk, &pk, 2, 5000, 0, None).unwrap();
+        let body = tnet_core::v03::tx_body_bytes(&t).unwrap();
+        assert_eq!(
+            &body[body.len() - 3..],
+            &[2u8, 0x88, 0x13],
+            "5000 = 0x1388 LE"
+        );
+        // a vouch signature that is not the canonical face length dies in
+        // the four-segment shape gate before any signing
+        let (ha, va, hb, vb) = challenge_evidence();
+        let mut broken = vb.clone();
+        broken.sig.truncate(100);
+        let e =
+            TxBuilder::gov_challenge_v03(&sk, &pk, &ha, &va, &hb, &broken, 0, None).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                Error::BadTx(ref m) if m == "vouch sig length 100 != SIG_LEN 4627"
+            ),
+            "shape gate: {e:?}"
+        );
+        // gov outputs carry no recipient / ops / amount and a zero fee —
+        // structurally (the builder zeroes them; the node would refuse
+        // anything else on a governance kind)
+        let (sk2, pk2, _a2) = kp(6);
+        for t in [
+            TxBuilder::gov_propose_v03(&sk2, &pk2, 0, 1500, 0, None).unwrap(),
+            TxBuilder::gov_vote_v03(&sk2, &pk2, &[7u8; 32], true, 0, None).unwrap(),
+        ] {
+            assert_eq!(t.to, [0u8; 33]);
+            assert_eq!(t.amount, 0);
+            assert!(t.ops.is_empty());
+            assert_eq!(t.fee, 0);
+            assert!(t.gov.is_some());
+        }
     }
 }
