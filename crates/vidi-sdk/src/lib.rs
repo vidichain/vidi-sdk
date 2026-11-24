@@ -834,7 +834,12 @@ impl TxBuilder {
     /// BALANCE must cover [`tnet_core::gov::GOV_PROPOSAL_DEPOSIT`] (1
     /// tVIDI, escrowed from balances never locked stake — returned on pass,
     /// burned on fail), and no open proposal for the same parameter may
-    /// exist. The fee is pinned to 0 like the other non-fee builders.
+    /// exist. The fee is pinned to 0 here — harmless while governance is
+    /// inactive (the gov door refuses ahead of every other judgment), fatal
+    /// on activation day: the admission floor has NO kind exemption and
+    /// demands `fee >= base_fee_next × weight` of every kind. Once
+    /// governance activates on the fee-era chain, sign paying proposals
+    /// with [`TxBuilder::gov_propose_v03_with_fee`].
     pub fn gov_propose_v03(
         sk: &[u8],
         pk: &[u8],
@@ -869,6 +874,50 @@ impl TxBuilder {
         )
     }
 
+    /// v0.3 governance proposal with an EXPLICIT fee (34z-5) — the fee face
+    /// of [`TxBuilder::gov_propose_v03`]. Same local parameter judgment —
+    /// the ONE tnet-core implementation, the same verbatim refusals — and
+    /// the fee is preimage input, set before signing. This is the face a
+    /// fee-era chain demands once governance activates: the admission floor
+    /// is kind-agnostic (`fee >= base_fee_next × weight`), so the fee-0
+    /// twin dies at the door on activation day. Price with
+    /// [`TxBuilder::fee_from_status`] via the two-pass pattern: draft with
+    /// fee 0, price the draft (its signature is void afterwards — it was
+    /// never going anywhere), rebuild with the priced fee, submit.
+    #[allow(clippy::too_many_arguments)]
+    pub fn gov_propose_v03_with_fee(
+        sk: &[u8],
+        pk: &[u8],
+        param_id: u8,
+        new_value: u16,
+        fee: u64,
+        nonce: u64,
+        first_pk: Option<&[u8]>,
+    ) -> Result<TxV03, Error> {
+        tnet_core::gov::gov_param_set(&tnet_core::gov::GovParams::default(), param_id, new_value)
+            .map_err(Error::BadTx)?;
+        let witness = Self::first_pk_v03(pk, first_pk)?;
+        Self::finish_v03(
+            sk,
+            pk,
+            TxV03 {
+                kind: TX_KIND_GOV_PROPOSE,
+                from: addr_bytes_of_pk(pk),
+                nonce,
+                fee,
+                to: [0u8; 33],
+                amount: 0,
+                ops: Vec::new(),
+                gov: Some(GovOp::Propose {
+                    param_id,
+                    new_value,
+                }),
+                first_pk: witness,
+                sig: Vec::new(),
+            },
+        )
+    }
+
     /// v0.3 governance vote (tx kind 5): vote `yes` or `no` on the open
     /// proposal `proposal_id` — the tx_id of the PROPOSE tx that opened it
     /// (hex32 on the RPC surface, 32 raw bytes here).
@@ -880,6 +929,10 @@ impl TxBuilder {
     /// weight is the voter's CURRENT locked stake at finalization — voting
     /// then unlocking zeroes the weight (34j-B3 ruling). Whether the
     /// proposal is open and its window unexpired is the node's judgment.
+    /// The fee is pinned to 0 here; once governance activates on the
+    /// fee-era chain, sign paying votes with
+    /// [`TxBuilder::gov_vote_v03_with_fee`] — the admission floor has no
+    /// kind exemption.
     pub fn gov_vote_v03(
         sk: &[u8],
         pk: &[u8],
@@ -910,6 +963,46 @@ impl TxBuilder {
         )
     }
 
+    /// v0.3 governance vote with an EXPLICIT fee (34z-5) — the fee face of
+    /// [`TxBuilder::gov_vote_v03`]. Same wire shape (the `yes` byte stays
+    /// strictly 0x00/0x01 by construction); the fee is preimage input, set
+    /// before signing. The fee-era admission floor is kind-agnostic
+    /// (`fee >= base_fee_next × weight`), so a fee-0 vote dies at the door
+    /// the day governance activates. Price with
+    /// [`TxBuilder::fee_from_status`] and rebuild (the two-pass pattern in
+    /// [`TxBuilder::gov_propose_v03_with_fee`]'s docs).
+    #[allow(clippy::too_many_arguments)]
+    pub fn gov_vote_v03_with_fee(
+        sk: &[u8],
+        pk: &[u8],
+        proposal_id: &[u8; 32],
+        yes: bool,
+        fee: u64,
+        nonce: u64,
+        first_pk: Option<&[u8]>,
+    ) -> Result<TxV03, Error> {
+        let witness = Self::first_pk_v03(pk, first_pk)?;
+        Self::finish_v03(
+            sk,
+            pk,
+            TxV03 {
+                kind: TX_KIND_GOV_VOTE,
+                from: addr_bytes_of_pk(pk),
+                nonce,
+                fee,
+                to: [0u8; 33],
+                amount: 0,
+                ops: Vec::new(),
+                gov: Some(GovOp::Vote {
+                    proposal_id: *proposal_id,
+                    yes,
+                }),
+                first_pk: witness,
+                sig: Vec::new(),
+            },
+        )
+    }
+
     /// v0.3 vouch-equivocation challenge (tx kind 6): submit two (header,
     /// vouch) pairs proving one signer vouched for two DIFFERENT blocks at
     /// the SAME target height. The evidence is SELF-CONTAINED — the headers
@@ -927,6 +1020,10 @@ impl TxBuilder {
     /// vouch_b), decoded back exactly. The evidence JUDGMENT
     /// (`check_vouch_equivocation`'s seven rules) is the chain's business at
     /// apply time; this builder transports evidence, it does not judge it.
+    /// The fee is pinned to 0 here; once governance activates on the
+    /// fee-era chain, submit through
+    /// [`TxBuilder::gov_challenge_v03_with_fee`] — the admission floor has
+    /// no kind exemption (`fee >= base_fee_next × weight`).
     #[allow(clippy::too_many_arguments)]
     pub fn gov_challenge_v03(
         sk: &[u8],
@@ -947,6 +1044,51 @@ impl TxBuilder {
                 from: addr_bytes_of_pk(pk),
                 nonce,
                 fee: 0,
+                to: [0u8; 33],
+                amount: 0,
+                ops: Vec::new(),
+                gov: Some(GovOp::Challenge {
+                    header_a: header_a.clone(),
+                    vouch_a: vouch_a.clone(),
+                    header_b: header_b.clone(),
+                    vouch_b: vouch_b.clone(),
+                }),
+                first_pk: witness,
+                sig: Vec::new(),
+            },
+        )
+    }
+
+    /// v0.3 vouch-equivocation challenge with an EXPLICIT fee (34z-5) — the
+    /// fee face of [`TxBuilder::gov_challenge_v03`]. Same four-segment
+    /// shape gate (every segment must encode as a canonical standalone face
+    /// before any signing); the fee is preimage input, set before signing.
+    /// The fee-era admission floor is kind-agnostic
+    /// (`fee >= base_fee_next × weight`), so a fee-0 challenge dies at the
+    /// door the day governance activates. Price with
+    /// [`TxBuilder::fee_from_status`] and rebuild (the two-pass pattern in
+    /// [`TxBuilder::gov_propose_v03_with_fee`]'s docs).
+    #[allow(clippy::too_many_arguments)]
+    pub fn gov_challenge_v03_with_fee(
+        sk: &[u8],
+        pk: &[u8],
+        header_a: &HeaderV03,
+        vouch_a: &VouchV03,
+        header_b: &HeaderV03,
+        vouch_b: &VouchV03,
+        fee: u64,
+        nonce: u64,
+        first_pk: Option<&[u8]>,
+    ) -> Result<TxV03, Error> {
+        let witness = Self::first_pk_v03(pk, first_pk)?;
+        Self::finish_v03(
+            sk,
+            pk,
+            TxV03 {
+                kind: TX_KIND_GOV_CHALLENGE,
+                from: addr_bytes_of_pk(pk),
+                nonce,
+                fee,
                 to: [0u8; 33],
                 amount: 0,
                 ops: Vec::new(),
@@ -1936,5 +2078,242 @@ mod tests {
             assert_eq!(t.fee, 0);
             assert!(t.gov.is_some());
         }
+    }
+
+    // ---- 34z-5: the explicit-fee governance face (`*_with_fee`) ----
+    //
+    // The admission floor (`if FEES_ACTIVE` at the node's door) is
+    // kind-agnostic — `fee >= base_fee_next × weight` for EVERY kind —
+    // while the fee-0 gov builders cannot express a fee at all. The day
+    // `GOV_ACTIVATION_HEIGHT` is set, every fee-0 gov tx dies at that door.
+    // These pins prove the `_with_fee` twins carry the fee as signed
+    // preimage input, price exactly like the floor quotes, keep the two-pass
+    // construction pattern honest, and leave every local judgment — and the
+    // fee-0 face itself — byte-identical.
+
+    /// Roundtrip with the fee intact; the fee sits INSIDE the signed
+    /// preimage (a 1-atom bump voids the signature); and the fee-0 twin is
+    /// byte-identical to the fee-0 builder — the zero-drift pin for the
+    /// existing golden surface.
+    #[test]
+    fn gov_with_fee_roundtrip_and_signature_covers_fee() {
+        let (sk, pk, _a) = kp(13);
+        let (ha, va, hb, vb) = challenge_evidence();
+        let fee = 173_305u64; // the drill's measured launch-day price, arbitrary here
+
+        let mut ch =
+            TxBuilder::gov_challenge_v03_with_fee(&sk, &pk, &ha, &va, &hb, &vb, fee, 9, None)
+                .unwrap();
+        assert_eq!(ch.fee, fee);
+
+        // the twins differ ONLY in the fee: the same call at fee 0 is
+        // byte-equal (struct and witness signature) to the fee-0 builder —
+        // proof the existing face is untouched by this slice
+        let zero_builder =
+            TxBuilder::gov_challenge_v03(&sk, &pk, &ha, &va, &hb, &vb, 9, None).unwrap();
+        let zero_with_fee =
+            TxBuilder::gov_challenge_v03_with_fee(&sk, &pk, &ha, &va, &hb, &vb, 0, 9, None)
+                .unwrap();
+        assert_eq!(
+            zero_builder, zero_with_fee,
+            "fee-0 twin == fee-0 builder, byte-for-byte"
+        );
+
+        // the fee is preimage input: raising it moves the preimage ...
+        let pre_zero = tx_sign_msg(&zero_with_fee).unwrap();
+        let pre = tx_sign_msg(&ch).unwrap();
+        assert_ne!(pre, pre_zero, "the fee is inside the signed preimage");
+
+        // ... and the signature covers it: valid as signed
+        assert!(
+            tnet_core::keys::verify(&pk, &pre, &ch.sig),
+            "the honest signature verifies"
+        );
+
+        // all three kinds roundtrip with the fee intact and a verifying
+        // priced signature
+        for tx in [
+            TxBuilder::gov_propose_v03_with_fee(
+                &sk,
+                &pk,
+                GOV_PARAM_CHALLENGER_SHARE_BPS,
+                2_500,
+                fee,
+                3,
+                None,
+            )
+            .unwrap(),
+            TxBuilder::gov_vote_v03_with_fee(&sk, &pk, &[0xABu8; 32], true, fee, 4, None).unwrap(),
+        ] {
+            assert_eq!(tx.fee, fee, "kind {}: the fee rides as built", tx.kind);
+            let back = decode_tx_v03(&encode_tx_v03(&tx).unwrap())
+                .unwrap_or_else(|e| panic!("kind {}: decode roundtrip: {e}", tx.kind));
+            assert_eq!(back, tx, "kind {}: wire face reads back byte-identically", tx.kind);
+            assert_eq!(back.fee, fee, "kind {}: the fee survives the roundtrip", tx.kind);
+            assert!(
+                tnet_core::keys::verify(&pk, &tx_sign_msg(&tx).unwrap(), &tx.sig),
+                "kind {}: the priced signature verifies",
+                tx.kind
+            );
+        }
+        let back = decode_tx_v03(&encode_tx_v03(&ch).unwrap())
+            .unwrap_or_else(|e| panic!("challenge: decode roundtrip: {e}"));
+        assert_eq!(back, ch, "challenge: wire face reads back byte-identically");
+        assert_eq!(back.fee, fee, "challenge: the fee survives the roundtrip");
+
+        // the tamper control, last (it mutates `ch`): a 1-atom fee bump
+        // voids the signature — the fee is signed
+        ch.fee = fee.checked_add(1).unwrap();
+        let tampered = tx_sign_msg(&ch).unwrap();
+        assert!(
+            !tnet_core::keys::verify(&pk, &tampered, &ch.sig),
+            "a bumped fee voids the signature — the fee is signed"
+        );
+    }
+
+    /// The pricing face: `fee_from_status` prices all three gov shapes on a
+    /// fresh-chain status (`{base_fee: 0, base_fee_next: 1000}`) — never
+    /// zero-short-circuits — and every price equals the floor's own quote
+    /// at the next base (the shared `min_fee_at` fixed point).
+    #[test]
+    fn fee_from_status_prices_all_gov_shapes() {
+        let (sk, pk, _a) = kp(14);
+        let fresh = serde_json::json!({"status": {"base_fee": 0u64, "base_fee_next": 1000u64}});
+        let (ha, va, hb, vb) = challenge_evidence();
+
+        let mut propose =
+            TxBuilder::gov_propose_v03(&sk, &pk, GOV_PARAM_CHALLENGER_SHARE_BPS, 2_500, 3, None)
+                .unwrap();
+        let mut vote = TxBuilder::gov_vote_v03(&sk, &pk, &[0xABu8; 32], true, 4, None).unwrap();
+        let mut ch = TxBuilder::gov_challenge_v03(&sk, &pk, &ha, &va, &hb, &vb, 9, None).unwrap();
+
+        for (name, tx) in [
+            ("propose", &mut propose),
+            ("vote", &mut vote),
+            ("challenge", &mut ch),
+        ] {
+            let priced = TxBuilder::fee_from_status(&fresh, tx, 0).unwrap();
+            assert!(
+                priced > 0,
+                "{name}: a fresh-chain face must price, never zero-short-circuit"
+            );
+            assert_eq!(tx.fee, priced, "{name}: tx is left with the priced fee");
+            let floor = tnet_core::v03::min_fee_at(1000, tx).unwrap();
+            assert_eq!(priced, floor, "{name}: SDK price == the floor's own quote");
+            println!(
+                "{name}: priced {priced} (weight {})",
+                tnet_core::v03::tx_weight(tx).unwrap()
+            );
+        }
+    }
+
+    /// The documented two-pass construction pattern: draft with fee 0 →
+    /// price the draft off the status face (the draft's signature voids —
+    /// expected, it was never going anywhere) → rebuild with the priced
+    /// fee → the final tx clears the immediate floor and verifies.
+    #[test]
+    fn gov_two_pass_construction_pattern() {
+        let (sk, pk, _a) = kp(15);
+        let fresh = serde_json::json!({"status": {"base_fee": 0u64, "base_fee_next": 1000u64}});
+
+        // pass 1: a fee-0 draft, signed — a signature that is about to be
+        // voided by its own repricing
+        let mut draft = TxBuilder::gov_propose_v03_with_fee(
+            &sk,
+            &pk,
+            GOV_PARAM_CHALLENGER_SHARE_BPS,
+            2_500,
+            0,
+            3,
+            None,
+        )
+        .unwrap();
+        assert!(
+            tnet_core::keys::verify(&pk, &tx_sign_msg(&draft).unwrap(), &draft.sig),
+            "the draft signs honestly at fee 0"
+        );
+        let fee = TxBuilder::fee_from_status(&fresh, &mut draft, 2).unwrap();
+        assert!(fee > 0, "the fresh-chain face prices the draft");
+        assert!(
+            !tnet_core::keys::verify(&pk, &tx_sign_msg(&draft).unwrap(), &draft.sig),
+            "pricing moved the fee; the draft signature must be dead"
+        );
+
+        // pass 2: the same call with the priced fee — the submittable face
+        let final_tx = TxBuilder::gov_propose_v03_with_fee(
+            &sk,
+            &pk,
+            GOV_PARAM_CHALLENGER_SHARE_BPS,
+            2_500,
+            fee,
+            3,
+            None,
+        )
+        .unwrap();
+        assert_eq!(final_tx.fee, fee, "the final tx carries the priced fee");
+        let floor = tnet_core::v03::min_fee_at(1000, &final_tx).unwrap();
+        assert!(
+            final_tx.fee >= floor,
+            "a margin-walked price clears the immediate floor (fee {fee} >= {floor})"
+        );
+        assert!(
+            tnet_core::keys::verify(&pk, &tx_sign_msg(&final_tx).unwrap(), &final_tx.sig),
+            "the final tx's signature verifies"
+        );
+    }
+
+    /// The with_fee path keeps every local judgment: the parameter gate and
+    /// the challenge shape gate refuse BEFORE any signing, with the same
+    /// verbatim production texts as the fee-0 face (and the chain). A
+    /// `BadTx` from the builder — not a signature error — is the
+    /// unsigned-by-construction proof.
+    #[test]
+    fn gov_with_fee_fail_closed_before_signing() {
+        let (sk, pk, _a) = kp(16);
+        // unknown parameter id — the exact state-machine text
+        let e =
+            TxBuilder::gov_propose_v03_with_fee(&sk, &pk, 42, 1, 173_305, 0, None).unwrap_err();
+        assert!(
+            matches!(e, Error::BadTx(ref m) if m == "unknown gov param id"),
+            "unknown id via with_fee: {e:?}"
+        );
+        // bps out of range
+        let e = TxBuilder::gov_propose_v03_with_fee(
+            &sk,
+            &pk,
+            GOV_PARAM_VOUCH_SLASH_BPS,
+            5001,
+            173_305,
+            0,
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(e, Error::BadTx(ref m) if m == "gov param value out of range"),
+            "out-of-range via with_fee: {e:?}"
+        );
+        // the four-segment shape gate, unchanged in the with_fee path
+        let (ha, va, hb, vb) = challenge_evidence();
+        let mut broken = vb.clone();
+        broken.sig.truncate(100);
+        let e = TxBuilder::gov_challenge_v03_with_fee(
+            &sk,
+            &pk,
+            &ha,
+            &va,
+            &hb,
+            &broken,
+            173_305,
+            0,
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                e,
+                Error::BadTx(ref m) if m == "vouch sig length 100 != SIG_LEN 4627"
+            ),
+            "shape gate via with_fee: {e:?}"
+        );
     }
 }

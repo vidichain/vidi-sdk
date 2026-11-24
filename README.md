@@ -25,7 +25,7 @@ let tpl = client.template()?;                   // block template for miner-clas
 | item | what it does |
 |---|---|
 | `NodeClient` | v0.3 RPC verbs: `tip` / `acct` / `pool` / `submit` / `template` over newline-JSON TCP |
-| `TxBuilder` | `lock_v03` / `unlock_v03` / `send_v03` / `batch_v03` plus the governance `gov_propose_v03` / `gov_vote_v03` / `gov_challenge_v03` — builds and ML-DSA-87-signs canonical v0.3 transactions |
+| `TxBuilder` | `lock_v03` / `unlock_v03` / `send_v03` / `batch_v03` plus the governance `gov_propose_v03` / `gov_vote_v03` / `gov_challenge_v03` — each governance kind also has an explicit-fee `*_with_fee` twin for the fee-era admission floor — builds and ML-DSA-87-signs canonical v0.3 transactions |
 | `keys` | re-exported key helpers (`keypair_from_seed`, `addr_of_pk`, …) |
 | `Error` | typed transport / shape / rejection errors; messages name the field that actually went missing |
 
