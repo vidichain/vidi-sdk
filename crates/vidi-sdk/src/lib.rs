@@ -638,6 +638,7 @@ impl TxBuilder {
             sk,
             pk,
             TxV03 {
+                htlc: None,
                 kind: TX_KIND_LOCK,
                 from: addr_bytes_of_pk(pk),
                 nonce,
@@ -665,6 +666,7 @@ impl TxBuilder {
             sk,
             pk,
             TxV03 {
+                htlc: None,
                 kind: TX_KIND_UNLOCK,
                 from: addr_bytes_of_pk(pk),
                 nonce,
@@ -696,6 +698,7 @@ impl TxBuilder {
             sk,
             pk,
             TxV03 {
+                htlc: None,
                 kind: TX_KIND_SEND,
                 from: addr_bytes_of_pk(pk),
                 nonce,
@@ -730,6 +733,7 @@ impl TxBuilder {
             sk,
             pk,
             TxV03 {
+                htlc: None,
                 kind: TX_KIND_BATCH,
                 from: addr_bytes_of_pk(pk),
                 nonce,
@@ -766,6 +770,7 @@ impl TxBuilder {
             sk,
             pk,
             TxV03 {
+                htlc: None,
                 kind: TX_KIND_BATCH,
                 from: addr_bytes_of_pk(pk),
                 nonce,
@@ -801,6 +806,7 @@ impl TxBuilder {
             sk,
             pk,
             TxV03 {
+                htlc: None,
                 kind: TX_KIND_SEND,
                 from: addr_bytes_of_pk(pk),
                 nonce,
@@ -857,6 +863,7 @@ impl TxBuilder {
             sk,
             pk,
             TxV03 {
+                htlc: None,
                 kind: TX_KIND_GOV_PROPOSE,
                 from: addr_bytes_of_pk(pk),
                 nonce,
@@ -901,6 +908,7 @@ impl TxBuilder {
             sk,
             pk,
             TxV03 {
+                htlc: None,
                 kind: TX_KIND_GOV_PROPOSE,
                 from: addr_bytes_of_pk(pk),
                 nonce,
@@ -946,6 +954,7 @@ impl TxBuilder {
             sk,
             pk,
             TxV03 {
+                htlc: None,
                 kind: TX_KIND_GOV_VOTE,
                 from: addr_bytes_of_pk(pk),
                 nonce,
@@ -986,6 +995,7 @@ impl TxBuilder {
             sk,
             pk,
             TxV03 {
+                htlc: None,
                 kind: TX_KIND_GOV_VOTE,
                 from: addr_bytes_of_pk(pk),
                 nonce,
@@ -1040,6 +1050,7 @@ impl TxBuilder {
             sk,
             pk,
             TxV03 {
+                htlc: None,
                 kind: TX_KIND_GOV_CHALLENGE,
                 from: addr_bytes_of_pk(pk),
                 nonce,
@@ -1085,6 +1096,7 @@ impl TxBuilder {
             sk,
             pk,
             TxV03 {
+                htlc: None,
                 kind: TX_KIND_GOV_CHALLENGE,
                 from: addr_bytes_of_pk(pk),
                 nonce,
@@ -1443,6 +1455,7 @@ mod tests {
             &sk,
             &pk,
             TxV03 {
+                htlc: None,
                 kind: TX_KIND_SEND,
                 from,
                 nonce: 7,
@@ -1459,6 +1472,7 @@ mod tests {
             &sk,
             &pk,
             TxV03 {
+                htlc: None,
                 kind: TX_KIND_SEND,
                 from,
                 nonce: 8,
@@ -1475,6 +1489,7 @@ mod tests {
             &sk,
             &pk,
             TxV03 {
+                htlc: None,
                 kind: TX_KIND_LOCK,
                 from,
                 nonce: 9,
@@ -1491,6 +1506,7 @@ mod tests {
             &sk,
             &pk,
             TxV03 {
+                htlc: None,
                 kind: TX_KIND_UNLOCK,
                 from,
                 nonce: 10,
@@ -1507,6 +1523,7 @@ mod tests {
             &sk,
             &pk,
             TxV03 {
+                htlc: None,
                 kind: TX_KIND_BATCH,
                 from,
                 nonce: 11,
@@ -1833,6 +1850,7 @@ mod tests {
             &sk,
             &pk,
             TxV03 {
+                htlc: None,
                 kind: TX_KIND_GOV_PROPOSE,
                 from: addr_bytes_of_pk(&pk),
                 nonce: 3,
@@ -1852,6 +1870,7 @@ mod tests {
             &sk4,
             &pk4,
             TxV03 {
+                htlc: None,
                 kind: TX_KIND_GOV_VOTE,
                 from: addr_bytes_of_pk(&pk4),
                 nonce: 4,
@@ -1871,6 +1890,7 @@ mod tests {
             &sk4,
             &pk4,
             TxV03 {
+                htlc: None,
                 kind: TX_KIND_GOV_VOTE,
                 from: addr_bytes_of_pk(&pk4),
                 nonce: 5,
@@ -1890,6 +1910,7 @@ mod tests {
             &sk,
             &pk,
             TxV03 {
+                htlc: None,
                 kind: TX_KIND_GOV_CHALLENGE,
                 from: addr_bytes_of_pk(&pk),
                 nonce: 9,
