@@ -20,6 +20,40 @@ let tx_id = client.submit(&tx)?;                // {"ok":true,"tx_id"} / {"err"}
 let tpl = client.template()?;                   // block template for miner-class clients
 ```
 
+## Quickstart — five minutes, offline to a purchase
+
+The four runnable examples in `crates/vidi-sdk/examples/` walk the whole
+surface end to end. Build once, then run them in order:
+
+```sh
+# 0. a scratch node to talk to (ordering mode, CPU-only test gate):
+#    cargo build -p tnet-node --bin vidid-genesis   (in vidi-node/)
+#    TN_TEST_SKIP_GPU=1 vidid-genesis --mode ordering --data <dir> --rpc 127.0.0.1:9211 --gossip 127.0.0.1:9212
+
+# 1. no node at all — build, sign and round-trip a v0.3 transfer offline:
+cargo run --release --example offline_send
+
+# 2. first spend against a live node (also `vidi-wallet keygen` for a real
+#    key file; fund the address from a faucet or by mining):
+cargo run --release --example offline_send   # then point NodeClient at the node
+#    the low-level walk is exactly `NodeClient::acct` -> `TxBuilder::send_v03`
+#    -> `NodeClient::submit`, as shown in Usage above
+
+# 3. the HTTP 402 purchase loop against a real x402-demo server process:
+#    cargo build -p vidi-x402 --bin x402-demo        (in vidi-x402/)
+X402_DEMO_EXE=../vidi-x402/target/debug/x402-demo cargo run --release --example x402_buy
+
+# 4. sign a machine receipt (acta.v2) and verify it offline:
+cargo run --release --example acta_verify
+
+# 5. pay a whole roster as ONE signed batch (fail-closed pre-flight included):
+cargo run --release --example payroll_batch
+```
+
+Examples that need external binaries read their paths from environment
+variables (`X402_DEMO_EXE`) and print the build line loudly when the
+variable is missing — nothing fails silently.
+
 ## Surface
 
 | item | what it does |
