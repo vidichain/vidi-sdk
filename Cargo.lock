@@ -284,6 +284,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "vidi-payroll"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tnet-core",
+ "vidi-sdk",
+]
+
+[[package]]
 name = "vidi-sdk"
 version = "0.1.0"
 dependencies = [
@@ -291,6 +300,7 @@ dependencies = [
  "tnet-core",
  "vidi-acta",
  "vidi-agent",
+ "vidi-payroll",
  "vidi-x402",
 ]
 

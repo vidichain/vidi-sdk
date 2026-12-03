@@ -20,3 +20,6 @@ serde_json = "1"
 vidi-acta = { path = "../../../vidi-acta/crates/vidi-acta" }
 vidi-agent = { path = "../../../vidi-agent/crates/vidi-agent" }
 vidi-x402 = { path = "../../../vidi-x402/crates/vidi-x402" }
+# the payroll-batch example (34zP76) drives the real payroll faces the same
+# way — vidi-payroll depends on vidi-sdk, the dev-only cycle is legal
+vidi-payroll = { path = "../../../vidi-payroll/crates/vidi-payroll" }
