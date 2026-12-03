@@ -104,6 +104,10 @@ pub struct NodeClient {
 }
 
 impl NodeClient {
+    /// A stateless client with the default 8-second read timeout. No
+    /// connection is dialed here — every verb opens its own short-lived
+    /// connection (matching the node's thread-per-connection model), so a
+    /// client value is cheap to keep and impossible to stale.
     pub fn new(addr: impl Into<String>) -> Self {
         Self {
             addr: addr.into(),
@@ -111,6 +115,10 @@ impl NodeClient {
         }
     }
 
+    /// `new` plus an immediate [`NodeClient::tip`] probe: the returned
+    /// client has ALREADY spoken to the node, so `Ok` means the address is
+    /// a live v0.3 RPC endpoint (readiness and address validation in one
+    /// call). The probe errors on an unreachable or non-answering node.
     pub fn connect(addr: impl Into<String>) -> Result<Self, Error> {
         let c = Self::new(addr);
         // probe with a tip call
@@ -118,6 +126,9 @@ impl NodeClient {
         Ok(c)
     }
 
+    /// Override the per-call read timeout (builder style). The default is
+    /// 8 seconds — raise it for slow links, lower it for snappy fail-closed
+    /// probing.
     pub fn with_timeout(mut self, t: Duration) -> Self {
         self.timeout = t;
         self
@@ -359,6 +370,8 @@ fn local_tx_id(tx: &TxV03) -> Result<String, Error> {
     tx_id_v03(tx).map(|id| hex(&id)).map_err(Error::BadTx)
 }
 
+/// The chain tip (the `{"tip"}` answer): how tall the chain is and which
+/// hash every next block must build on.
 #[derive(Clone, Debug)]
 pub struct Tip {
     /// Chain height (the tip block's own height).
@@ -367,6 +380,7 @@ pub struct Tip {
     pub hash: String,
 }
 
+/// One address's account state (the `{"acct"}` answer).
 #[derive(Clone, Debug, Default)]
 pub struct Acct {
     /// Liquid balance (atoms).
@@ -474,6 +488,7 @@ impl TxBuilder {
         note = "v0.2 tx type; use v03::TxV03 + the v0.3 builder. \
                 Kept only for the paused v0.2 fleet tooling."
     )]
+    /// v0.2 stake lock of `amount` (no recipient — the stake face).
     #[allow(deprecated)] // the deprecated surface exercises deprecated plumbing by definition
     pub fn lock(sk: &[u8], from_pk_hex: &str, amount: u64, nonce: u64) -> Result<Tx, Error> {
         Self::finish(
@@ -489,6 +504,7 @@ impl TxBuilder {
         )
     }
 
+    /// v0.2 stake unlock of `amount` (no recipient — the stake face).
     #[deprecated(
         since = "0.1.0",
         note = "v0.2 tx type; use v03::TxV03 + the v0.3 builder. \
@@ -684,6 +700,30 @@ impl TxBuilder {
     /// v0.3 plain transfer of `amount` to the 33-byte address `to`.
     /// `first_pk = Some(pk)` marks a registry first spend (address not yet
     /// registered on-chain); `None` spends from an already-registered address.
+    ///
+    /// # Example
+    ///
+    /// Build and sign a transfer entirely offline (no node involved), then
+    /// inspect and round-trip the exact wire face [`NodeClient::submit`]
+    /// would send:
+    ///
+    /// ```rust
+    /// use vidi_sdk::{addr_bytes_of_pk, decode_tx_v03, encode_tx_v03, keys, tx_id_v03, TxBuilder, TX_KIND_SEND};
+    ///
+    /// let (sk, pk) = keys::keypair_from_seed(&[42u8; 32]);
+    /// let to = addr_bytes_of_pk(&pk); // any 33-byte version-0x01 address
+    /// let tx = TxBuilder::send_v03(&sk, &pk, &to, 1_000, 7, Some(&pk))
+    ///     .expect("a well-formed first-spend send");
+    /// assert_eq!(tx.kind, TX_KIND_SEND);
+    /// assert_eq!(tx.amount, 1_000);
+    /// assert_eq!(tx.nonce, 7);
+    /// assert_eq!(tx.first_pk.as_deref(), Some(pk.as_slice()), "first-spend witness carried");
+    /// // the canonical wire face round-trips (byte-identical to what the
+    /// // reference tools send — submit takes exactly this hex)
+    /// let wire = encode_tx_v03(&tx).expect("encode");
+    /// let back = decode_tx_v03(&wire).expect("decode");
+    /// assert_eq!(tx_id_v03(&tx).unwrap(), tx_id_v03(&back).unwrap());
+    /// ```
     pub fn send_v03(
         sk: &[u8],
         pk: &[u8],
@@ -1180,6 +1220,40 @@ impl TxBuilder {
     /// cannot see the fee has no honest way to pay one, and guessing 0 on a
     /// paying chain is a guaranteed acceptance rejection (the fail-open
     /// direction).
+    ///
+    /// # Example
+    ///
+    /// Price an unsigned tx off a status face (offline; on a real node this
+    /// is the parsed `{"status":null}` answer). The fee is preimage input,
+    /// so it must be priced BEFORE the tx is signed — apps that build raw
+    /// [`TxV03`] values call this, then sign; SDK-only callers reach the
+    /// same number through [`TxBuilder::send_v03_with_fee`] /
+    /// [`TxBuilder::suggest_fee_with_margin`]:
+    ///
+    /// ```rust
+    /// use serde_json::json;
+    /// use vidi_sdk::{addr_bytes_of_pk, keys, TxBuilder, TxV03, TX_KIND_SEND};
+    ///
+    /// let (sk, pk) = keys::keypair_from_seed(&[9u8; 32]);
+    /// let mut tx = TxV03 {
+    ///     htlc: None,
+    ///     kind: TX_KIND_SEND,
+    ///     from: addr_bytes_of_pk(&pk),
+    ///     nonce: 0,
+    ///     fee: 0,
+    ///     to: addr_bytes_of_pk(&pk),
+    ///     amount: 5_000,
+    ///     ops: vec![],
+    ///     gov: None,
+    ///     first_pk: None,
+    ///     sig: Vec::new(),
+    /// };
+    /// let status = json!({"status": {"base_fee": 1_000u64, "base_fee_next": 1_125u64}});
+    /// let fee = TxBuilder::fee_from_status(&status, &mut tx, 2).expect("price");
+    /// assert!(fee > 0, "an active fee face prices, never zero-short-circuits");
+    /// assert_eq!(tx.fee, fee, "the tx is left with the priced fee");
+    /// // ... sign here (the fee feeds the preimage)
+    /// ```
     pub fn fee_from_status(
         status: &serde_json::Value,
         tx: &mut TxV03,
