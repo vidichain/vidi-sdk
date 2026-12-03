@@ -13,40 +13,37 @@
 //! plain SDK send from the same key is accepted into the pool in contrast:
 //! the door is gov-specific, not a dead node.
 //!
-//! Ignored by default (spawns a node process). Run with the repo's standard
-//! environment guard:
-//!
-//! ```text
-//! $env:VIDID_GENESIS_EXE = "…\vidid-genesis.exe"
-//! cargo test -p vidi-sdk --test gov_live_fire_drill -- --ignored --nocapture
-//! ```
-//!
-//! The replica is this drill's own process (spawned here, stopped here);
-//! `TN_TEST_SKIP_GPU=1` keeps the GPU out of it entirely. Node stderr is
-//! captured and printed for the evidence log.
+//! 34zP39: promoted to the DEFAULT test suite (the `#[ignore]` gate is
+//! gone) — the drill spawns its own replica on EPHEMERAL ports (`:0`, the
+//! 34n 2b-i doctrine: bind precedes the listening line, so learning the
+//! port IS the readiness gate; no fixed-port collisions in a parallel
+//! gate). It needs `VIDID_GENESIS_EXE` in the environment and dies loudly
+//! without it — the same env contract every live drill in the fleet uses
+//! (the P24 gate runner exports it). `TN_TEST_SKIP_GPU=1` keeps the GPU
+//! out entirely; node stdout/stderr are captured and printed on failure.
+//! The replica is this drill's own process (spawned here, stopped here).
 
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use tnet_core::v03::{header_hash_v03, sign_vouch, HeaderV03, UnitV03, VouchV03};
 use vidi_sdk::{addr_bytes_of_pk, hex, keys, tx_id_v03, Error, NodeClient, TxBuilder};
 
-const RPC_PORT: u16 = 19890;
-const GOSSIP_PORT: u16 = 19891;
-const MINER_RPC_PORT: u16 = 19892;
 const GOV_REFUSAL: &str = "gov txs are fail-closed to zero until governance activates";
 
-/// Kills the replica and drains its stderr into the test output even when
-/// the drill body panics; removes the scratch chain dir.
+/// Kills the replica and drains its stdout/stderr into the test output even
+/// when the drill body panics; removes the scratch chain dir.
 struct Replica(std::process::Child, std::path::PathBuf, std::path::PathBuf);
 
 impl Drop for Replica {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
-        if let Ok(s) = std::fs::read_to_string(&self.2) {
-            if !s.trim().is_empty() {
-                println!("----- replica stderr -----");
-                println!("{}", s.trim_end());
+        for log in [&self.1, &self.2] {
+            if let Ok(s) = std::fs::read_to_string(log) {
+                if !s.trim().is_empty() {
+                    println!("----- replica log ({}) -----", log.display());
+                    println!("{}", s.trim_end());
+                }
             }
         }
         let _ = std::fs::remove_dir_all(&self.1);
@@ -123,10 +120,9 @@ fn wait_for_tip(addr: &str) -> vidi_sdk::Tip {
 }
 
 #[test]
-#[ignore]
 fn gov_kinds_rejected_verbatim_on_live_replica() {
     let exe = std::env::var("VIDID_GENESIS_EXE").expect(
-        "set VIDID_GENESIS_EXE to a vidid-genesis.exe build (this drill spawns its own replica)",
+        "set VIDID_GENESIS_EXE to a vidid-genesis build (this drill spawns its own replica)",
     );
     let data = std::env::temp_dir().join(format!(
         "vidi-sdk-gov-drill-{}-{}",
@@ -137,9 +133,13 @@ fn gov_kinds_rejected_verbatim_on_live_replica() {
             .as_millis()
     ));
     std::fs::create_dir_all(&data).expect("scratch chain dir");
+    let stdout_path = data.join("node-stdout.log");
     let stderr_path = data.join("node-stderr.log");
+    let stdout_file = std::fs::File::create(&stdout_path).expect("stdout log file");
     let stderr_file = std::fs::File::create(&stderr_path).expect("stderr log file");
 
+    // ephemeral ports (`:0`): bind precedes the listening line, so learning
+    // the rpc address from stdout IS the readiness gate (34n 2b-i doctrine)
     let child = Command::new(&exe)
         .args([
             "--mode",
@@ -147,26 +147,49 @@ fn gov_kinds_rejected_verbatim_on_live_replica() {
             "--data",
             data.to_str().unwrap(),
             "--rpc",
-            &format!("127.0.0.1:{RPC_PORT}"),
+            "127.0.0.1:0",
             "--gossip",
-            &format!("127.0.0.1:{GOSSIP_PORT}"),
+            "127.0.0.1:0",
             "--miner-rpc",
-            &format!("127.0.0.1:{MINER_RPC_PORT}"),
+            "127.0.0.1:0",
         ])
         .env("TN_TEST_SKIP_GPU", "1")
-        .stdout(Stdio::null())
+        .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file))
         .spawn()
         .expect("spawn vidid-genesis replica");
-    let _replica = Replica(child, data.clone(), stderr_path);
+    let _replica = Replica(child, data.clone(), stdout_path.clone());
 
-    let tip = wait_for_tip(&format!("127.0.0.1:{RPC_PORT}"));
-    println!("replica up: height={} hash={}", tip.height, tip.hash);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let mut rpc_addr: Option<String> = None;
+    while rpc_addr.is_none() {
+        if let Ok(text) = std::fs::read_to_string(&stdout_path) {
+            for line in text.lines() {
+                if let Some(rest) = line.strip_prefix("node rpc listening on ") {
+                    rpc_addr = Some(rest.trim().to_string());
+                    break;
+                }
+            }
+        }
+        if rpc_addr.is_some() {
+            break;
+        }
+        if std::time::Instant::now() > deadline {
+            panic!(
+                "replica never printed its listening line within 60s\nstdout:\n{}\nstderr:\n{}",
+                std::fs::read_to_string(&stdout_path).unwrap_or_default(),
+                std::fs::read_to_string(&stderr_path).unwrap_or_default()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let rpc_addr = rpc_addr.expect("listening line found");
 
-    let client = NodeClient::with_timeout(
-        NodeClient::new(format!("127.0.0.1:{RPC_PORT}")),
-        Duration::from_secs(10),
-    );
+    let tip = wait_for_tip(&rpc_addr);
+    println!("replica up at {rpc_addr}: height={} hash={}", tip.height, tip.hash);
+
+    let client =
+        NodeClient::with_timeout(NodeClient::new(rpc_addr.clone()), Duration::from_secs(10));
 
     // fresh UNREGISTERED, UNFUNDED key — the gov door must not care
     let seed: [u8; 32] = std::array::from_fn(|i| 0x7Au8 ^ (i as u8));
