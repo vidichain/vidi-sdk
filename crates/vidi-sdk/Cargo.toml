@@ -12,3 +12,11 @@ categories = ["api-bindings", "network-programming"]
 [dependencies]
 tnet-core = { path = "../../../vidi-node/crates/tnet-core" }
 serde_json = "1"
+
+[dev-dependencies]
+# examples/ faces (34zP56): the x402-buy example drives the real protocol
+# crates; dev-deps never reach this crate's own dependents (the cycle back
+# through vidi-x402 -> vidi-sdk is legal and intended)
+vidi-acta = { path = "../../../vidi-acta/crates/vidi-acta" }
+vidi-agent = { path = "../../../vidi-agent/crates/vidi-agent" }
+vidi-x402 = { path = "../../../vidi-x402/crates/vidi-x402" }
