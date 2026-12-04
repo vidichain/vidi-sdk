@@ -49,9 +49,16 @@
 // shipped alongside this crate. You may not use this file except in
 // compliance with the License.
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
+
+/// Hard byte cap on a single response line. A newline-JSON answer to any
+/// verb in this crate is orders of magnitude smaller; a node that streams
+/// more than this without a newline is either broken or hostile, and the
+/// read stops at the cap with a typed error instead of growing the buffer
+/// without bound (34zP99: the unbounded-buffer gap the P90 census found).
+pub const RESPONSE_LINE_MAX_BYTES: usize = 1024 * 1024;
 
 pub use tnet_core::tx::hex;
 /// v0.2 transaction faces, kept only for the paused v0.2 fleet tooling
@@ -141,13 +148,22 @@ impl NodeClient {
         let mut w = &s;
         w.write_all(format!("{msg}\n").as_bytes())
             .map_err(|e| Error::Rpc(format!("write: {e}")))?;
-        let mut r = BufReader::new(s);
+        let r = BufReader::new(s);
         let mut line = String::new();
+        // read at most cap+1 bytes: hitting the +1 means the line itself
+        // exceeds the cap (the +1 distinguishes "full line" from "cap was
+        // the EOF"), and the read stops there — bounded, typed, no panic
         let n = r
+            .take((RESPONSE_LINE_MAX_BYTES + 1) as u64)
             .read_line(&mut line)
             .map_err(|e| Error::Rpc(format!("read: {e}")))?;
         if n == 0 {
             return Err(Error::Rpc("no response".into()));
+        }
+        if n > RESPONSE_LINE_MAX_BYTES {
+            return Err(Error::BadResponse(format!(
+                "response line exceeds the {RESPONSE_LINE_MAX_BYTES}-byte cap"
+            )));
         }
         serde_json::from_str(line.trim()).map_err(|e| Error::BadResponse(format!("json: {e}")))
     }

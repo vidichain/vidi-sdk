@@ -16,8 +16,11 @@
 //!
 //! 1. (P1) transport faces: an empty response (connection closed before a
 //!    byte), a non-JSON line, a truncated half-line, an invalid-UTF-8
-//!    line, and a 1 MiB oversized line — every one surfaces as the typed
-//!    `Error::Rpc` / `Error::BadResponse` variant, never a panic.
+//!    line, and oversized lines — every one surfaces as the typed
+//!    `Error::Rpc` / `Error::BadResponse` variant, never a panic. Since
+//!    the 34zP99 guard, an over-cap line stops AT the 1 MiB cap with the
+//!    typed cap face (the unbounded-buffer gap the original P90 census
+//!    recorded is fixed; both sides of the +1 boundary are pinned).
 //! 2. (P1) wrong-typed fields: a string sitting in a u64 slot is named
 //!    through the parser's missing-field face (typed, verb-attributed);
 //!    a node `{"err"}` surfaces verbatim as `Error::Rpc`.
@@ -153,20 +156,41 @@ fn invalid_utf8_line_is_a_typed_rpc_error() {
     }
 }
 
-/// A 1 MiB single line: the client reads it whole and still fails TYPED
-/// (never a panic). Behavioral documentation at a fixed size — the
-/// unbounded-buffer structural gap is recorded in the file header, the
-/// read-cap guard is a candidate src change awaiting a ruling.
+/// A line just past the 1 MiB cap: the read stops AT the cap (bounded) and
+/// surfaces the typed over-cap face — never a panic, never unbounded
+/// growth (34zP99 guard; the P90 census recorded this as a structural gap,
+/// now pinned as fixed behavior).
 #[test]
-fn one_mib_line_is_read_and_fails_typed_never_panics() {
-    let mut payload = vec![b'a'; 1024 * 1024];
+fn oversized_line_hits_the_cap_and_fails_typed() {
+    // cap + 1 content bytes + newline: the +1 proves the line itself is over
+    let mut payload = vec![b'a'; 1024 * 1024 + 1];
     payload.push(b'\n');
     let err = client_at(&fake_node(Reply::Bytes(payload)))
         .tip()
-        .expect_err("a 1 MiB json-less line must not parse");
+        .expect_err("an over-cap line must not parse");
+    match err {
+        vidi_sdk::Error::BadResponse(m) => assert!(
+            m.contains("byte cap"),
+            "the over-cap face names the cap: {m}"
+        ),
+        other => panic!("expected Error::BadResponse, got {other:?}"),
+    }
+}
+
+/// A line of EXACTLY the cap (content + newline == cap): inside the guard,
+/// so it still dies on the json face, not the cap face — the +1 boundary
+/// of the guard pinned from both sides.
+#[test]
+fn exact_cap_line_still_dies_on_the_json_face() {
+    let mut payload = vec![b'a'; 1024 * 1024 - 1];
+    payload.push(b'\n'); // exactly RESPONSE_LINE_MAX_BYTES bytes total
+    assert_eq!(payload.len(), vidi_sdk::RESPONSE_LINE_MAX_BYTES);
+    let err = client_at(&fake_node(Reply::Bytes(payload)))
+        .tip()
+        .expect_err("a cap-sized json-less line must not parse");
     match err {
         vidi_sdk::Error::BadResponse(m) => {
-            assert!(m.contains("json:"), "typed at 1 MiB: {m}")
+            assert!(m.contains("json:"), "inside-cap lines die on json, not the cap: {m}")
         }
         other => panic!("expected Error::BadResponse, got {other:?}"),
     }
