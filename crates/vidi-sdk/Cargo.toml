@@ -23,3 +23,6 @@ vidi-x402 = { path = "../../../vidi-x402/crates/vidi-x402" }
 # the payroll-batch example (34zP76) drives the real payroll faces the same
 # way — vidi-payroll depends on vidi-sdk, the dev-only cycle is legal
 vidi-payroll = { path = "../../../vidi-payroll/crates/vidi-payroll" }
+
+[lints.rust]
+unsafe_code = "forbid"
