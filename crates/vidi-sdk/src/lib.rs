@@ -18,9 +18,8 @@
 //! The construction face is v0.3-native (`TxBuilder::*_v03`, bytes-native
 //! [`TxV03`], [`tx_sign_msg`] preimages, `sign_checked` witnesses — gated
 //! by a golden test that proves byte-identity with tnet-core's own encoding
-//! path). The legacy v0.2 builders (`Tx`, `canonical_preimage`) are
-//! **deprecated** — kept only for the paused v0.2 fleet tooling, accepted by
-//! nothing on the RPC surface.
+//! path). The legacy v0.2 builders were retired at the 34zW24 E3 ruling —
+//! there is no v0.2 face on this crate.
 //!
 //! ```no_run
 //! use vidi_sdk::{addr_bytes_of_pk, hex, keys, NodeClient, TxBuilder};
@@ -61,16 +60,8 @@ use std::time::Duration;
 pub const RESPONSE_LINE_MAX_BYTES: usize = 1024 * 1024;
 
 pub use tnet_core::tx::hex;
-/// v0.2 transaction faces, kept only for the paused v0.2 fleet tooling
-/// (wallet/faucet v0.2 era). The v0.3 face is [`TxV03`] plus the
-/// [`TxBuilder`] `*_v03` builders; no RPC method here accepts the v0.2
-/// types, and new code must not adopt them.
-#[deprecated(
-    since = "0.1.0",
-    note = "v0.2 tx type; use v03::TxV03 + the v0.3 builder. \
-            Kept only for the paused v0.2 fleet tooling."
-)]
-pub use tnet_core::tx::{canonical_preimage, tx_id, Tx, TxKind};
+// The v0.2 transaction faces (Tx, TxKind, canonical_preimage, tx_id) were
+// retired at the 34zW24 E3 ruling — do not re-export.
 /// v0.3 face: the node's own bytes-native transaction type and its canonical
 /// encoding surfaces, re-exported verbatim so builders cannot drift from the
 /// protocol.
@@ -479,97 +470,14 @@ pub struct Template {
 /// (ML-DSA-87); `sk` is the 4896-byte secret key, `from_pk_hex` the 2592-byte
 /// public key in hex (`vidi_sdk::keys` helpers produce both).
 ///
-/// Two faces: the v0.2 methods (`send`/`lock`/`unlock` — string/hex fields,
-/// `canonical_preimage` preimages) and the v0.3 methods (`*_v03` — bytes-native
-/// [`TxV03`], [`tx_sign_msg`] preimages, `keys::sign_checked` witnesses). The
-/// v0.2 methods are deprecated (the v0.2 fleet is paused; nothing on the RPC
-/// surface accepts their output); the v0.3 face is the supported builder.
+/// The v0.2 methods (`send`/`lock`/`unlock`) were retired at the 34zW24 E3
+/// ruling — do not re-add them; the v0.3 methods (`*_v03` — bytes-native
+/// [`TxV03`], [`tx_sign_msg`] preimages, `keys::sign_checked` witnesses)
+/// are the only supported builder face.
 pub struct TxBuilder;
 
-impl TxBuilder {
-    // private plumbing for the deprecated v0.2 builders (not deprecated
-    // itself: invisible from outside, and the deprecated methods below call
-    // it under #[allow(deprecated)])
-    fn finish(sk: &[u8], mut tx: Tx) -> Result<Tx, Error> {
-        // frozen v0.2 context (batch 34d): the deprecated builders produce
-        // frozen-audit material, never v0.3-network signatures
-        let sig = tnet_core::keys::sign_v02(sk, canonical_preimage(&tx).as_bytes())
-            .map_err(Error::BadTx)?;
-        tx.sig = tnet_core::tx::hex(&sig);
-        Ok(tx)
-    }
-
-    #[deprecated(
-        since = "0.1.0",
-        note = "v0.2 tx type; use v03::TxV03 + the v0.3 builder. \
-                Kept only for the paused v0.2 fleet tooling."
-    )]
-    /// v0.2 stake lock of `amount` (no recipient — the stake face).
-    #[allow(deprecated)] // the deprecated surface exercises deprecated plumbing by definition
-    pub fn lock(sk: &[u8], from_pk_hex: &str, amount: u64, nonce: u64) -> Result<Tx, Error> {
-        Self::finish(
-            sk,
-            Tx {
-                kind: TxKind::Lock,
-                from: from_pk_hex.to_string(),
-                to: String::new(),
-                amount,
-                nonce,
-                sig: String::new(),
-            },
-        )
-    }
-
-    /// v0.2 stake unlock of `amount` (no recipient — the stake face).
-    #[deprecated(
-        since = "0.1.0",
-        note = "v0.2 tx type; use v03::TxV03 + the v0.3 builder. \
-                Kept only for the paused v0.2 fleet tooling."
-    )]
-    #[allow(deprecated)] // the deprecated surface exercises deprecated plumbing by definition
-    pub fn unlock(sk: &[u8], from_pk_hex: &str, amount: u64, nonce: u64) -> Result<Tx, Error> {
-        Self::finish(
-            sk,
-            Tx {
-                kind: TxKind::Unlock,
-                from: from_pk_hex.to_string(),
-                to: String::new(),
-                amount,
-                nonce,
-                sig: String::new(),
-            },
-        )
-    }
-
-    /// v0.2 plain transfer; `to` must be a well-formed `vidi1…` address
-    /// (checked locally before any signing).
-    #[deprecated(
-        since = "0.1.0",
-        note = "v0.2 tx type; use v03::TxV03 + the v0.3 builder. \
-                Kept only for the paused v0.2 fleet tooling."
-    )]
-    #[allow(deprecated)] // the deprecated surface exercises deprecated plumbing by definition
-    pub fn send(
-        sk: &[u8],
-        from_pk_hex: &str,
-        to: &str,
-        amount: u64,
-        nonce: u64,
-    ) -> Result<Tx, Error> {
-        tnet_core::tx::addr_valid(to).map_err(Error::BadTx)?;
-        Self::finish(
-            sk,
-            Tx {
-                kind: TxKind::Send,
-                from: from_pk_hex.to_string(),
-                to: to.to_string(),
-                amount,
-                nonce,
-                sig: String::new(),
-            },
-        )
-    }
-}
+// The v0.2 impl block (finish plumbing + lock/unlock/send builders) was
+// retired at the 34zW24 E3 ruling — do not re-add.
 
 /// v0.3 construction face. Builders emit the node's own bytes-native
 /// [`TxV03`]:
@@ -1334,36 +1242,6 @@ mod tests {
         let (sk, pk) = keys::keypair_from_seed(&seed32);
         let addr = keys::addr_of_pk(&pk);
         (sk, pk, addr)
-    }
-
-    // The v0.2 builders are themselves the deprecated surface; these tests
-    // pin their remaining behavior for the paused v0.2 fleet tooling.
-    #[allow(deprecated)]
-    #[test]
-    fn builders_sign_and_verify() {
-        let (sk, pk, addr) = kp(1);
-        let from = tnet_core::tx::hex(&pk);
-        for tx in [
-            TxBuilder::lock(&sk, &from, 5, 0).unwrap(),
-            TxBuilder::unlock(&sk, &from, 5, 0).unwrap(),
-            TxBuilder::send(&sk, &from, &addr, 5, 0).unwrap(),
-        ] {
-            assert!(
-                tnet_core::tx::verify_tx_sig(&tx).is_ok(),
-                "kind {:?}",
-                tx.kind
-            );
-            assert!(!tx.sig.is_empty());
-        }
-    }
-
-    #[allow(deprecated)]
-    #[test]
-    fn send_rejects_bad_addr_before_signing() {
-        let (sk, pk, _addr) = kp(2);
-        let from = tnet_core::tx::hex(&pk);
-        assert!(TxBuilder::send(&sk, &from, "not_an_addr", 1, 0).is_err());
-        assert!(TxBuilder::send(&sk, &from, "vidi1UPPER", 1, 0).is_err());
     }
 
     #[test]
