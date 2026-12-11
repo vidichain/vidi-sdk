@@ -1226,10 +1226,10 @@ impl TxBuilder {
 }
 
 /// Key helpers (thin re-exports so callers need only this crate).
+/// 34zA2 C-1: `seed_random` is deliberately NOT re-exported (it was removed
+/// from tnet-core: clock/pid/exe "entropy" is not a CSPRNG).
 pub mod keys {
-    pub use tnet_core::keys::{
-        addr_of_pk, addr_of_sk, bytes_save, keypair_from_seed, seed_random, sk_load,
-    };
+    pub use tnet_core::keys::{addr_of_pk, addr_of_sk, bytes_save, keypair_from_seed, sk_load};
 }
 
 #[cfg(test)]
