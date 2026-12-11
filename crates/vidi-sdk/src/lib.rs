@@ -18,7 +18,7 @@
 //! The construction face is v0.3-native (`TxBuilder::*_v03`, bytes-native
 //! [`TxV03`], [`tx_sign_msg`] preimages, `sign_checked` witnesses — gated
 //! by a golden test that proves byte-identity with tnet-core's own encoding
-//! path). The legacy v0.2 builders were retired at the 34zW24 E3 ruling —
+//! path). The legacy v0.2 builders were retired —
 //! there is no v0.2 face on this crate.
 //!
 //! ```no_run
@@ -56,12 +56,12 @@ use std::time::Duration;
 /// verb in this crate is orders of magnitude smaller; a node that streams
 /// more than this without a newline is either broken or hostile, and the
 /// read stops at the cap with a typed error instead of growing the buffer
-/// without bound (34zP99: the unbounded-buffer gap the P90 census found).
+/// without bound (the unbounded-buffer gap an earlier audit found).
 pub const RESPONSE_LINE_MAX_BYTES: usize = 1024 * 1024;
 
 pub use tnet_core::tx::hex;
 // The v0.2 transaction faces (Tx, TxKind, canonical_preimage, tx_id) were
-// retired at the 34zW24 E3 ruling — do not re-export.
+// retired — do not re-export.
 /// v0.3 face: the node's own bytes-native transaction type and its canonical
 /// encoding surfaces, re-exported verbatim so builders cannot drift from the
 /// protocol.
@@ -189,7 +189,7 @@ impl NodeClient {
     }
 
     /// The node's `{"status"}` read-only face — the producer-side fee intake
-    /// input (batch 34i M2b): `status.status.base_fee` is the CURRENT base
+    /// input: `status.status.base_fee` is the CURRENT base
     /// fee (0 = fees inactive) and `base_fee_next` the schedule's demand for
     /// the next height. Feed it to [`TxBuilder::fee_from_status`].
     pub fn status(&self) -> Result<Value, Error> {
@@ -470,14 +470,14 @@ pub struct Template {
 /// (ML-DSA-87); `sk` is the 4896-byte secret key, `from_pk_hex` the 2592-byte
 /// public key in hex (`vidi_sdk::keys` helpers produce both).
 ///
-/// The v0.2 methods (`send`/`lock`/`unlock`) were retired at the 34zW24 E3
-/// ruling — do not re-add them; the v0.3 methods (`*_v03` — bytes-native
+/// The v0.2 methods (`send`/`lock`/`unlock`) were retired — do not re-add
+/// them; the v0.3 methods (`*_v03` — bytes-native
 /// [`TxV03`], [`tx_sign_msg`] preimages, `keys::sign_checked` witnesses)
 /// are the only supported builder face.
 pub struct TxBuilder;
 
 // The v0.2 impl block (finish plumbing + lock/unlock/send builders) was
-// retired at the 34zW24 E3 ruling — do not re-add.
+// retired — do not re-add.
 
 /// v0.3 construction face. Builders emit the node's own bytes-native
 /// [`TxV03`]:
@@ -502,7 +502,7 @@ pub struct TxBuilder;
 ///   the 1 tVIDI propose deposit, one open proposal per parameter) stays
 ///   the node's judgment — see the method docs.
 ///
-/// # Fees (batch 34i)
+/// # Fees
 ///
 /// A v0.3 tx pays `max(0, fee − base_fee × tx_weight)` to the miner and
 /// `base_fee × tx_weight` to the burn. `base_fee` adjusts EVERY block by up
@@ -712,7 +712,7 @@ impl TxBuilder {
         )
     }
 
-    /// v0.3 batch with an EXPLICIT fee (batch 34i M2b) — the batch face of
+    /// v0.3 batch with an EXPLICIT fee — the batch face of
     /// [`TxBuilder::send_v03_with_fee`]. A batch pays its own size: the
     /// weight covers every op, which is exactly the §6.2 anti-bloat pricing.
     /// The fee is preimage input, set before signing.
@@ -749,7 +749,7 @@ impl TxBuilder {
         )
     }
 
-    /// v0.3 plain transfer with an EXPLICIT fee (batch 34i M2a). The fee is
+    /// v0.3 plain transfer with an EXPLICIT fee. The fee is
     /// never guessed here: the caller reads `base_fee` / `base_fee_next` off
     /// the node's `{"status"}` face and decides (see [`TxBuilder::suggest_fee`]).
     /// Under-signing is fail-closed at the node ("fee N below base charge M")
@@ -845,7 +845,7 @@ impl TxBuilder {
         )
     }
 
-    /// v0.3 governance proposal with an EXPLICIT fee (34z-5) — the fee face
+    /// v0.3 governance proposal with an EXPLICIT fee — the fee face
     /// of [`TxBuilder::gov_propose_v03`]. Same local parameter judgment —
     /// the ONE tnet-core implementation, the same verbatim refusals — and
     /// the fee is preimage input, set before signing. This is the face a
@@ -899,7 +899,7 @@ impl TxBuilder {
     /// without coercion ("gov vote yes byte must be 0x00 or 0x01"), so this
     /// face can never emit a vote byte the encoder did not write. Voting
     /// weight is the voter's CURRENT locked stake at finalization — voting
-    /// then unlocking zeroes the weight (34j-B3 ruling). Whether the
+    /// then unlocking zeroes the weight. Whether the
     /// proposal is open and its window unexpired is the node's judgment.
     /// The fee is pinned to 0 here; once governance activates on the
     /// fee-era chain, sign paying votes with
@@ -936,7 +936,7 @@ impl TxBuilder {
         )
     }
 
-    /// v0.3 governance vote with an EXPLICIT fee (34z-5) — the fee face of
+    /// v0.3 governance vote with an EXPLICIT fee — the fee face of
     /// [`TxBuilder::gov_vote_v03`]. Same wire shape (the `yes` byte stays
     /// strictly 0x00/0x01 by construction); the fee is preimage input, set
     /// before signing. The fee-era admission floor is kind-agnostic
@@ -1034,7 +1034,7 @@ impl TxBuilder {
         )
     }
 
-    /// v0.3 vouch-equivocation challenge with an EXPLICIT fee (34z-5) — the
+    /// v0.3 vouch-equivocation challenge with an EXPLICIT fee — the
     /// fee face of [`TxBuilder::gov_challenge_v03`]. Same four-segment
     /// shape gate (every segment must encode as a canonical standalone face
     /// before any signing); the fee is preimage input, set before signing.
@@ -1117,20 +1117,20 @@ impl TxBuilder {
     }
 
     /// The fee a PRODUCER signs with, from the node's `{"status"}` face
-    /// (batch 34i M2b step 2 — the one uniform formula every app uses; no
+    /// (the one uniform formula every app uses; no
     /// app invents its own):
     ///
     /// - `max(base_fee, base_fee_next) == 0` → fees are INACTIVE (the Forks
     ///   table has not activated): the fee is 0, byte-identical to the
     ///   pre-fee era. The apps never gate on their own constants — the
     ///   node's fee faces ARE the activation signal, and wallets/apps
-    ///   follow them. (34z-3: the admission floor charges the NEXT
+    ///   follow them. (The admission floor charges the NEXT
     ///   height's base, so a brand-new chain reports a zero tip `base_fee`
     ///   while the floor already demands `base_fee_next` — the SDK prices
     ///   at the higher of the two faces and quotes exactly what the floor
     ///   quotes. A missing `base_fee_next` key reads as 0.)
     /// - otherwise → a FIXED-POINT price via the shared
-    ///   `tnet_core::v03::min_fee_at` (34k-fix F1: ONE implementation with
+    ///   `tnet_core::v03::min_fee_at` (ONE implementation with
     ///   the node's admission-floor error face — the fee's own varint length
     ///   feeds the weight, so the charge is defined by the FINAL tx; the
     ///   node prices and quotes it identically). `tx` is left with that
@@ -1199,7 +1199,7 @@ impl TxBuilder {
         // chain the tip header's base_fee is still 0 (the inactive face)
         // while the floor already demands base_fee_next. Price at the
         // HIGHER of the two faces so the SDK and the floor quote the same
-        // number (34z-3: the launch-day seam the live-fire drill found).
+        // number (the launch-day seam a live-fire drill found).
         // A missing base_fee_next key (older node face) reads as 0. The
         // fee is 0 only when BOTH faces are 0 — byte-identical to the
         // inactive era.
@@ -1218,7 +1218,7 @@ impl TxBuilder {
             worst_base = tnet_core::v03::next_base_fee(worst_base, u64::MAX);
         }
         // fixed point via the shared helper (the fee's own varint growth
-        // absorbed; 34k-fix F1 — the node's floor quotes the SAME number)
+        // absorbed — the node's floor quotes the SAME number)
         let fee = tnet_core::v03::min_fee_at(worst_base, tx).map_err(Error::BadTx)?;
         tx.fee = fee;
         Ok(fee)
@@ -1226,7 +1226,7 @@ impl TxBuilder {
 }
 
 /// Key helpers (thin re-exports so callers need only this crate).
-/// 34zA2 C-1: `seed_random` is deliberately NOT re-exported (it was removed
+/// `seed_random` is deliberately NOT re-exported (it was removed
 /// from tnet-core: clock/pid/exe "entropy" is not a CSPRNG).
 pub mod keys {
     pub use tnet_core::keys::{addr_of_pk, addr_of_sk, bytes_save, keypair_from_seed, sk_load};
@@ -1624,7 +1624,7 @@ mod tests {
         }
     }
 
-    // batch 34k-fix F1 guard: the SDK price and the node floor's quoted
+    // parity guard: the SDK price and the node floor's quoted
     // minimum are ONE implementation — fee_from_status(base, blocks=0) must
     // equal tnet_core::v03::min_fee_at(base, tx) for the same shape. A drift
     // here would make the admission floor's guidance disagree with the
@@ -1655,7 +1655,7 @@ mod tests {
         let zero = serde_json::json!({"status": {"base_fee": 0u64}});
         assert_eq!(TxBuilder::fee_from_status(&zero, &mut tx2, 0).unwrap(), 0);
         assert_eq!(tx2.fee, 0);
-        // batch 34l L1: a hostile status face (base near u64::MAX) is an
+        // a hostile status face (base near u64::MAX) is an
         // ERR, never a silent Ok(u64::MAX) saturation
         let mut tx3 =
             TxBuilder::send_v03(&sk, &pk, &addr_bytes_of_pk(&pk2), 5_000, 0, Some(&pk)).unwrap();
@@ -1668,7 +1668,7 @@ mod tests {
         );
     }
 
-    /// 34z-3: the launch-day seam the live-fire drill found. On a
+    /// The launch-day seam a live-fire drill found. On a
     /// brand-new chain the tip header's `base_fee` is still 0 (the
     /// inactive face) while the admission floor already charges the NEXT
     /// height's `base_fee_next` — so the SDK prices at max(both faces): a
@@ -1726,7 +1726,7 @@ mod tests {
         assert_eq!(tx4.fee, 0);
     }
 
-    // ---- 34z-1: the governance builder face (tx kinds 4/5/6) ----
+    // ---- the governance builder face (tx kinds 4/5/6) ----
     //
     // The builders are thin, byte-exact wrappers over tnet-core's own wire
     // types; these pins prove zero drift in both directions: builder output
@@ -2069,7 +2069,7 @@ mod tests {
         }
     }
 
-    // ---- 34z-5: the explicit-fee governance face (`*_with_fee`) ----
+    // ---- the explicit-fee governance face (`*_with_fee`) ----
     //
     // The admission floor (`if FEES_ACTIVE` at the node's door) is
     // kind-agnostic — `fee >= base_fee_next × weight` for EVERY kind —

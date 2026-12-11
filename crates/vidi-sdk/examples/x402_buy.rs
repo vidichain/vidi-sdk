@@ -4,7 +4,7 @@
 // shipped alongside this crate. You may not use this file except in
 // compliance with the License.
 //! x402-buy — walk the HTTP 402 payment loop against a real `x402-demo`
-//! server process (34zP56 example 2).
+//! server process.
 //!
 //! Run (build the demo once, then export its path):
 //!   cd vidi-x402 && cargo build -p vidi-x402 --bin x402-demo

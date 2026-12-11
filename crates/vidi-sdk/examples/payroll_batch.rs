@@ -4,7 +4,7 @@
 // shipped alongside this crate. You may not use this file except in
 // compliance with the License.
 //! payroll-batch — pay a whole roster as ONE signed batch transaction,
-//! entirely offline (34zP76 example 4): the fail-closed pre-flight and the
+//! entirely offline: the fail-closed pre-flight and the
 //! plan table the `vidi-payroll --dry-run` face prints, then the real
 //! signed batch and its wire face.
 //!

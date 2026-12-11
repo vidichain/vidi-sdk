@@ -3,7 +3,7 @@
 // Licensed under the Apache License, Version 2.0 — see the LICENSE file
 // shipped alongside this crate. You may not use this file except in
 // compliance with the License.
-//! G8-A (34zP8b, 2026-12-02 ruling A): SDK TxBuilder ↔ node assembler
+//! SDK TxBuilder ↔ node assembler
 //! wire parity.
 //!
 //! The SDK's wire types ARE tnet-core's originals (path dependency), so
@@ -13,7 +13,7 @@
 //! decodes back value-equal), rides the node's `assemble_block` into a
 //! block whose face re-encodes byte-identically, and identical assemble
 //! params reproduce the identical face. This is the regression net behind
-//! the P3 receipt's `tx_raw` binding: the SDK's wire bytes stay the node's
+//! the receipt's `tx_raw` binding: the SDK's wire bytes stay the node's
 //! bytes, checked on every build. All keys are deterministic test seeds —
 //! no key files, no randomness.
 
@@ -125,7 +125,7 @@ fn all_kinds() -> Vec<(&'static str, TxV03)> {
     ]
 }
 
-/// Ruling A face 1: every builder kind's signed tx survives the node codec
+/// Parity face 1: every builder kind's signed tx survives the node codec
 /// decode→encode round trip byte-identically and decodes back value-equal.
 #[test]
 fn every_builder_kind_roundtrips_the_node_codec_byte_for_byte() {
@@ -143,7 +143,7 @@ fn every_builder_kind_roundtrips_the_node_codec_byte_for_byte() {
     }
 }
 
-/// Ruling A face 2: SDK-built txs ride the node assembler byte-faithfully —
+/// Parity face 2: SDK-built txs ride the node assembler byte-faithfully —
 /// the mixed-kind block face roundtrips, identical params assemble
 /// byte-identical faces (determinism), the first tx's exact bytes appear
 /// inside the face, and a different body never reproduces the face.

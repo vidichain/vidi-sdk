@@ -3,7 +3,7 @@
 // Licensed under the Apache License, Version 2.0 — see the LICENSE file
 // shipped alongside this crate. You may not use this file except in
 // compliance with the License.
-//! 34z-2 live fire: the three SDK-built governance tx kinds against a REAL
+//! Live fire: the three SDK-built governance tx kinds against a REAL
 //! vidid-genesis replica (fresh chain, solo mode, GPU skipped), submitted
 //! over the real RPC face. Governance is inactive (`GOV_ACTIVATION_HEIGHT`
 //! is `None`), so the node's mempool door must refuse EACH kind VERBATIM —
@@ -13,13 +13,13 @@
 //! plain SDK send from the same key is accepted into the pool in contrast:
 //! the door is gov-specific, not a dead node.
 //!
-//! 34zP39: promoted to the DEFAULT test suite (the `#[ignore]` gate is
-//! gone) — the drill spawns its own replica on EPHEMERAL ports (`:0`, the
-//! 34n 2b-i doctrine: bind precedes the listening line, so learning the
+//! Runs in the DEFAULT test suite (the `#[ignore]` gate is
+//! gone) — the drill spawns its own replica on EPHEMERAL ports (`:0`:
+//! bind precedes the listening line, so learning the
 //! port IS the readiness gate; no fixed-port collisions in a parallel
 //! gate). It needs `VIDID_GENESIS_EXE` in the environment and dies loudly
-//! without it — the same env contract every live drill in the fleet uses
-//! (the P24 gate runner exports it). `TN_TEST_SKIP_GPU=1` keeps the GPU
+//! without it — the same env contract every live drill uses
+//! (the test runner exports it). `TN_TEST_SKIP_GPU=1` keeps the GPU
 //! out entirely; node stdout/stderr are captured and printed on failure.
 //! The replica is this drill's own process (spawned here, stopped here).
 
@@ -139,7 +139,7 @@ fn gov_kinds_rejected_verbatim_on_live_replica() {
     let stderr_file = std::fs::File::create(&stderr_path).expect("stderr log file");
 
     // ephemeral ports (`:0`): bind precedes the listening line, so learning
-    // the rpc address from stdout IS the readiness gate (34n 2b-i doctrine)
+    // the rpc address from stdout IS the readiness gate
     let child = Command::new(&exe)
         .args([
             "--mode",
@@ -244,10 +244,10 @@ fn gov_kinds_rejected_verbatim_on_live_replica() {
 
     // contrast: a plain send from the SAME key pools fine — the door is
     // gov-specific (proves the refusals are the gov gate, not a dead node).
-    // 34z-4: priced through the SDK's own `fee_from_status` — the exact
+    // priced through the SDK's own `fee_from_status` — the exact
     // producer path of launch day: real fresh-chain status face (tip
     // base_fee still 0, base_fee_next already 1000) → SDK pricing (the
-    // 34z-3 max-of-both-faces fix, worst-case-walked 2 heights) → the
+    // max-of-both-faces rule, worst-case-walked 2 heights) → the
     // node's admission floor accepts. End to end, no hand-written pricing.
     let status = client.status().expect("status face");
     let mut send = TxBuilder::send_v03(&sk, &pk, &self_addr, 0, 0, Some(&pk)).expect("build send");

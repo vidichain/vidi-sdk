@@ -4,8 +4,8 @@
 // shipped alongside this crate. You may not use this file except in
 // compliance with the License.
 //! offline-send — build, sign and round-trip a v0.3 transfer entirely
-//! without a node (34zP56 example 1; the runnable face of the
-//! `TxBuilder::send_v03` doc example).
+//! without a node (the runnable face of the `TxBuilder::send_v03` doc
+//! example).
 //!
 //! Run: cargo run --example offline_send
 //!

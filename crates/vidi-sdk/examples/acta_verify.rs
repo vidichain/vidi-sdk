@@ -3,9 +3,9 @@
 // Licensed under the Apache License, Version 2.0 — see the LICENSE file
 // shipped alongside this crate. You may not use this file except in
 // compliance with the License.
-//! acta-verify — sign a machine receipt (acta.v2) and verify it offline
-//! (34zP56 example 3): the "agent work ⇄ attested consideration" face of
-//! the project, in twenty lines.
+//! acta-verify — sign a machine receipt (acta.v2) and verify it offline:
+//! the "agent work ⇄ attested consideration" face of the project, in
+//! twenty lines.
 //!
 //! Run: cargo run --example acta_verify
 

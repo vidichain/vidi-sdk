@@ -3,40 +3,40 @@
 // Licensed under the Apache License, Version 2.0 — see the LICENSE file
 // shipped alongside this crate. You may not use this file except in
 // compliance with the License.
-//! 34zP90 — NodeClient hostile-response pins over a LOCAL-LOOPBACK fake
+//! NodeClient hostile-response pins over a LOCAL-LOOPBACK fake
 //! node (tests-only; no src/ changes, no real network — the listener binds
 //! an ephemeral 127.0.0.1 port and replays hostile response bytes).
 //!
-//! The P90 census: the response PARSERS are typed end to end (zero
+//! The gap this file closes: the response PARSERS are typed end to end (zero
 //! unwrap/expect/panic in the production path) but nothing ever drives
 //! `call()` against a hostile answer — every pin below spawns a fake node
 //! that replays one hostile payload, then judges the client verb's typed
 //! error. The wire-decode authority stays tnet-core's (this file never
 //! re-decodes a tx); what is pinned is the CLIENT orchestration:
 //!
-//! 1. (P1) transport faces: an empty response (connection closed before a
+//! 1. transport faces: an empty response (connection closed before a
 //!    byte), a non-JSON line, a truncated half-line, an invalid-UTF-8
 //!    line, and oversized lines — every one surfaces as the typed
-//!    `Error::Rpc` / `Error::BadResponse` variant, never a panic. Since
-//!    the 34zP99 guard, an over-cap line stops AT the 1 MiB cap with the
-//!    typed cap face (the unbounded-buffer gap the original P90 census
-//!    recorded is fixed; both sides of the +1 boundary are pinned).
-//! 2. (P1) wrong-typed fields: a string sitting in a u64 slot is named
+//!    `Error::Rpc` / `Error::BadResponse` variant, never a panic. An
+//!    over-cap line stops AT the 1 MiB cap with the typed cap face (the
+//!    unbounded-buffer gap an earlier audit recorded is fixed; both sides
+//!    of the +1 boundary are pinned).
+//! 2. wrong-typed fields: a string sitting in a u64 slot is named
 //!    through the parser's missing-field face (typed, verb-attributed);
 //!    a node `{"err"}` surfaces verbatim as `Error::Rpc`.
-//! 3. (P2) the submit classification contract, driven end to end through
+//! 3. the submit classification contract, driven end to end through
 //!    a real signed tx: ok:true echoes the node's tx_id; ok:true without
 //!    one falls back to the LOCAL id; `duplicate…` is success-shaped
 //!    (local id); any other err is a hard `Error::BadTx`; a response
 //!    carrying neither ok nor err is a typed `Error::BadResponse`.
-//! 4. (P4) the acct 66-hex gate refuses BEFORE any dial.
+//! 4. the acct 66-hex gate refuses BEFORE any dial.
 //!
-//! Known structural gap (recorded, NOT changed — src discipline): `call()`
-//! reads the response line without a length cap, so a hostile node feeding
-//! bytes continuously inside the read-timeout window can grow the buffer
-//! without bound (an abort-class risk, not a typed error). The 1 MiB pin
-//! below documents the observable behavior at a fixed size; a read-cap
-//! guard is a candidate src change awaiting a ruling.
+//! The read-cap guard this file pins is live in src: `call()` caps the
+//! response line at 1 MiB (`.take(cap + 1)` — the +1 distinguishes a full
+//! over-cap line from a cap-sized EOF), so a hostile node feeding bytes
+//! continuously inside the read-timeout window cannot grow the buffer
+//! without bound. The 1 MiB pin below documents the observable behavior
+//! at a fixed size, on both sides of the cap boundary.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -158,7 +158,7 @@ fn invalid_utf8_line_is_a_typed_rpc_error() {
 
 /// A line just past the 1 MiB cap: the read stops AT the cap (bounded) and
 /// surfaces the typed over-cap face — never a panic, never unbounded
-/// growth (34zP99 guard; the P90 census recorded this as a structural gap,
+/// growth (this was recorded as a structural gap in an earlier audit,
 /// now pinned as fixed behavior).
 #[test]
 fn oversized_line_hits_the_cap_and_fails_typed() {
