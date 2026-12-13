@@ -11,8 +11,9 @@ on:
 # first and handed over through VIDID_GENESIS_EXE; TN_TEST_SKIP_GPU=1 keeps
 # every GPU face out. The examples crate is excluded from this workspace on
 # purpose (its protocol-crate siblings are not published yet) and stays out
-# of these gates. The clone tracks main until the first release stamps the
-# revision here, bumped together with each release.
+# of these gates. The clone is pinned to the node's released revision
+# (tag v0.1.0), bumped together with each release — the same contract the
+# node manifest already honors for its pow2-pcg64 git dependency.
 
 jobs:
   gates:
@@ -20,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: checkout the sibling repository the manifest references
-        run: git clone --depth 1 https://github.com/vidichain/vidi-node ../vidi-node
+        run: git clone --depth 1 --branch v0.1.0 https://github.com/vidichain/vidi-node ../vidi-node
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
