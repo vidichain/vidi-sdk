@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/vidi-sdk"]
+exclude = ["crates/vidi-sdk-examples"]
 
 [profile.release]
 opt-level = 3
@@ -9,3 +10,7 @@ opt-level = 3
 # "use VIDI from your own code"): newline-JSON RPC client + transaction
 # builders over the same ML-DSA-87 keys. Depends on tnet-core (vidi-node)
 # so wire types are the protocol's own — the SDK cannot drift from the node.
+# crates/vidi-sdk-examples is deliberately excluded from this workspace
+# (own lockfile): the walk-throughs drive the protocol crates, which are
+# not published yet, and the library must build against the node sibling
+# alone.

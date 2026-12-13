@@ -22,8 +22,10 @@ let tpl = client.template()?;                   // block template for miner-clas
 
 ## Quickstart — five minutes, offline to a purchase
 
-The four runnable examples in `crates/vidi-sdk/examples/` walk the whole
-surface end to end. Build once, then run them in order:
+The four runnable examples live in their own crate,
+`crates/vidi-sdk-examples/` (deliberately outside the library workspace —
+see its Cargo.toml), so the client library itself builds against the node
+sibling alone. Run them in order from that directory:
 
 ```sh
 # 0. a scratch node to talk to (ordering mode, CPU-only test gate):
@@ -31,17 +33,17 @@ surface end to end. Build once, then run them in order:
 #    TN_TEST_SKIP_GPU=1 vidid-genesis --mode ordering --data <dir> --rpc 127.0.0.1:9211 --gossip 127.0.0.1:9212
 
 # 1. no node at all — build, sign and round-trip a v0.3 transfer offline:
+cd crates/vidi-sdk-examples
 cargo run --release --example offline_send
 
 # 2. first spend against a live node (also `vidi-wallet keygen` for a real
 #    key file; fund the address from a faucet or by mining):
-cargo run --release --example offline_send   # then point NodeClient at the node
 #    the low-level walk is exactly `NodeClient::acct` -> `TxBuilder::send_v03`
 #    -> `NodeClient::submit`, as shown in Usage above
 
 # 3. the HTTP 402 purchase loop against a real x402-demo server process:
 #    cargo build -p vidi-x402 --bin x402-demo        (in vidi-x402/)
-X402_DEMO_EXE=../vidi-x402/target/debug/x402-demo cargo run --release --example x402_buy
+X402_DEMO_EXE=../../../vidi-x402/target/debug/x402-demo cargo run --release --example x402_buy
 
 # 4. sign a machine receipt (acta.v2) and verify it offline:
 cargo run --release --example acta_verify
@@ -85,10 +87,20 @@ variable is missing — nothing fails silently.
   decisions; the builders refuse locally only what is knowable locally
   (unknown or out-of-range governance parameters, malformed evidence
   shapes).
-- Cross-workspace note: depends on `tnet-core` from the sibling `vidi-node`
-  workspace via a relative path (valid within this monorepo).
-
-Testnet tokens have no value.
+- The examples live in `crates/vidi-sdk-examples/`, deliberately outside
+  the library workspace: they drive the protocol crates (`vidi-acta`,
+  `vidi-x402`, `vidi-agent`, `vidi-payroll` — clone those beside the
+  repository to run them; they are not published yet), while the library
+  itself builds against `vidi-node` alone.
+- `cargo test` runs the full default suite. The governance live-fire drill
+  spawns its own replica node on ephemeral ports and needs `VIDID_GENESIS_EXE`
+  pointed at a vidid-genesis build (`TN_TEST_SKIP_GPU=1` keeps the GPU out;
+  the ci builds that binary from the `vidi-node` sibling first).
+  `live_fire_v03` is ignored by default: bring a node up first, then
+  `cargo test --test live_fire_v03 -- --ignored`.
+- Cross-workspace note: the library depends on `tnet-core` from the sibling
+  `vidi-node` workspace via a relative path (valid within this monorepo, or
+  standalone with the sibling checkout beside this repository).
 
 ## License
 

@@ -68,17 +68,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "getrandom"
-version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
-dependencies = [
- "cfg-if",
- "libc",
- "r-efi",
-]
-
-[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -130,12 +119,6 @@ checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
 ]
-
-[[package]]
-name = "r-efi"
-version = "6.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "rand_core"
@@ -261,59 +244,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
-name = "vidi-acta"
-version = "0.1.0"
-dependencies = [
- "getrandom",
- "serde_json",
- "sha2",
- "tnet-core",
- "zeroize",
-]
-
-[[package]]
-name = "vidi-agent"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "sha2",
- "tnet-core",
- "vidi-acta",
- "vidi-x402",
- "zeroize",
-]
-
-[[package]]
-name = "vidi-payroll"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "tnet-core",
- "vidi-sdk",
-]
-
-[[package]]
 name = "vidi-sdk"
 version = "0.1.0"
 dependencies = [
  "serde_json",
  "tnet-core",
- "vidi-acta",
- "vidi-agent",
- "vidi-payroll",
- "vidi-x402",
-]
-
-[[package]]
-name = "vidi-x402"
-version = "0.1.0"
-dependencies = [
- "getrandom",
- "serde_json",
- "sha2",
- "tnet-core",
- "vidi-sdk",
- "zeroize",
 ]
 
 [[package]]

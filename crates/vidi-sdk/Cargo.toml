@@ -13,16 +13,5 @@ categories = ["api-bindings", "network-programming"]
 tnet-core = { path = "../../../vidi-node/crates/tnet-core" }
 serde_json = "1"
 
-[dev-dependencies]
-# examples/ faces: the x402-buy example drives the real protocol
-# crates; dev-deps never reach this crate's own dependents (the cycle back
-# through vidi-x402 -> vidi-sdk is legal and intended)
-vidi-acta = { path = "../../../vidi-acta/crates/vidi-acta" }
-vidi-agent = { path = "../../../vidi-agent/crates/vidi-agent" }
-vidi-x402 = { path = "../../../vidi-x402/crates/vidi-x402" }
-# the payroll-batch example drives the real payroll faces the same
-# way — vidi-payroll depends on vidi-sdk, the dev-only cycle is legal
-vidi-payroll = { path = "../../../vidi-payroll/crates/vidi-payroll" }
-
 [lints.rust]
 unsafe_code = "forbid"

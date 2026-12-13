@@ -1,0 +1,24 @@
+[package]
+name = "vidi-sdk-examples"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "Runnable end-to-end examples for vidi-sdk: offline send, x402 buy walk, acta verify, payroll batch"
+
+# Deliberately NOT a member of the parent workspace: the client library
+# builds against the vidi-node sibling alone, while these walk-throughs
+# additionally drive the protocol crates (acta / x402 / payroll), which
+# are not published yet. This crate carries its own lockfile and runs in
+# place: cd crates/vidi-sdk-examples && cargo run --example offline_send
+
+[dependencies]
+vidi-sdk = { path = "../vidi-sdk" }
+serde_json = "1"
+vidi-acta = { path = "../../../vidi-acta/crates/vidi-acta" }
+vidi-agent = { path = "../../../vidi-agent/crates/vidi-agent" }
+vidi-payroll = { path = "../../../vidi-payroll/crates/vidi-payroll" }
+vidi-x402 = { path = "../../../vidi-x402/crates/vidi-x402" }
+
+[lints.rust]
+unsafe_code = "forbid"
