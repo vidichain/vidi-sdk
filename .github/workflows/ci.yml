@@ -1,0 +1,37 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# The library resolves tnet-core through the ../vidi-node sibling checkout,
+# so the ci fetches that repository beside its own checkout before cargo
+# loads the workspace. The governance live-fire drill spawns its own
+# vidid-genesis replica on ephemeral ports, so the node binary is built
+# first and handed over through VIDID_GENESIS_EXE; TN_TEST_SKIP_GPU=1 keeps
+# every GPU face out. The examples crate is excluded from this workspace on
+# purpose (its protocol-crate siblings are not published yet) and stays out
+# of these gates. The clone tracks main until the first release stamps the
+# revision here, bumped together with each release.
+
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: checkout the sibling repository the manifest references
+        run: git clone --depth 1 https://github.com/vidichain/vidi-node ../vidi-node
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: build the node binary the live-fire drill spawns
+        run: cargo build -p tnet-node --bin vidid-genesis
+        working-directory: ../vidi-node
+      - name: cargo test (golden faces, hostile pins, wire parity, self-spawning gov drill)
+        run: cargo test
+        env:
+          VIDID_GENESIS_EXE: ${{ github.workspace }}/../vidi-node/target/debug/vidid-genesis
+          TN_TEST_SKIP_GPU: 1
+      - name: clippy
+        run: cargo clippy
