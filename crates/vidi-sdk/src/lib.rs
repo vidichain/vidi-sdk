@@ -67,8 +67,9 @@ pub use tnet_core::tx::hex;
 /// protocol.
 pub use tnet_core::v03::{
     addr_bytes_of_pk, addr_str, decode_tx_v03, encode_tx_v03, tx_id_v03, tx_sign_msg, BatchOp,
-    GovOp, HeaderV03, TxV03, VouchV03, TX_KIND_BATCH, TX_KIND_GOV_CHALLENGE, TX_KIND_GOV_PROPOSE,
-    TX_KIND_GOV_VOTE, TX_KIND_LOCK, TX_KIND_SEND, TX_KIND_UNLOCK,
+    GovOp, HeaderV03, HtlcFields, TxV03, VouchV03, HTLC_MAX_TIMEOUT, HTLC_MIN_TIMEOUT_MARGIN,
+    TX_KIND_BATCH, TX_KIND_GOV_CHALLENGE, TX_KIND_GOV_PROPOSE, TX_KIND_GOV_VOTE, TX_KIND_HTLC_CLAIM,
+    TX_KIND_HTLC_CREATE, TX_KIND_HTLC_REFUND, TX_KIND_LOCK, TX_KIND_SEND, TX_KIND_UNLOCK,
 };
 
 /// Raised-level error: transport failures and node-side `{"err": …}`
@@ -560,6 +561,36 @@ impl TxBuilder {
             return Err(Error::BadTx(format!(
                 "{what} address ver byte {:02x} != 0x01 (fail-closed)",
                 a[0]
+            )));
+        }
+        Ok(())
+    }
+
+    /// Local HTLC shape gate shared by the default and explicit-fee twins.
+    /// `hash` and `secret` are 32-byte arrays by type; timeout uses the
+    /// state machine's exact inclusive-exclusive window.
+    fn check_htlc_hash_v03(hash: &[u8; 32]) -> Result<(), Error> {
+        if hash == &[0u8; 32] {
+            return Err(Error::BadTx("htlc hash must be nonzero".into()));
+        }
+        Ok(())
+    }
+
+    fn check_htlc_timeout_v03(
+        hash: &[u8; 32],
+        timeout: u64,
+        current_height: u64,
+    ) -> Result<(), Error> {
+        Self::check_htlc_hash_v03(hash)?;
+        let lo = current_height
+            .checked_add(HTLC_MIN_TIMEOUT_MARGIN)
+            .ok_or_else(|| Error::BadTx("htlc timeout window overflow".into()))?;
+        let hi = current_height
+            .checked_add(HTLC_MAX_TIMEOUT)
+            .ok_or_else(|| Error::BadTx("htlc timeout window overflow".into()))?;
+        if timeout <= lo || timeout > hi {
+            return Err(Error::BadTx(format!(
+                "htlc timeout {timeout} outside ({lo}, {hi}]"
             )));
         }
         Ok(())
@@ -1074,6 +1105,187 @@ impl TxBuilder {
                     header_b: header_b.clone(),
                     vouch_b: vouch_b.clone(),
                 }),
+                first_pk: witness,
+                sig: Vec::new(),
+            },
+        )
+    }
+
+    /// v0.3 HTLC create (tx kind 7): lock `amount` for the recipient until
+    /// `secret` is revealed, or until the absolute timeout height.
+    ///
+    /// The timeout is checked against `current_height` with the same
+    /// inclusive-exclusive window as the state machine: it must exceed
+    /// `current_height + 10` and be at most `current_height + 43,200`.
+    /// Hash and secret are fixed 32-byte values by construction. Whether
+    /// HTLCs are activated is chain state and remains the node's judgment.
+    #[allow(clippy::too_many_arguments)]
+    pub fn htlc_create(
+        sk: &[u8],
+        pk: &[u8],
+        to: &[u8; 33],
+        amount: u64,
+        hash: &[u8; 32],
+        timeout: u64,
+        current_height: u64,
+        nonce: u64,
+        first_pk: Option<&[u8]>,
+    ) -> Result<TxV03, Error> {
+        Self::htlc_create_with_fee(
+            sk,
+            pk,
+            to,
+            amount,
+            hash,
+            timeout,
+            current_height,
+            0,
+            nonce,
+            first_pk,
+        )
+    }
+
+    /// v0.3 HTLC create with an EXPLICIT fee — the fee face of
+    /// [`TxBuilder::htlc_create`]. The fee is preimage input and is set
+    /// before signing; price a draft with [`TxBuilder::fee_from_status`]
+    /// and rebuild with the priced fee.
+    #[allow(clippy::too_many_arguments)]
+    pub fn htlc_create_with_fee(
+        sk: &[u8],
+        pk: &[u8],
+        to: &[u8; 33],
+        amount: u64,
+        hash: &[u8; 32],
+        timeout: u64,
+        current_height: u64,
+        fee: u64,
+        nonce: u64,
+        first_pk: Option<&[u8]>,
+    ) -> Result<TxV03, Error> {
+        Self::check_addr_ver_v03(to, "recipient")?;
+        Self::check_htlc_timeout_v03(hash, timeout, current_height)?;
+        if amount == 0 {
+            return Err(Error::BadTx("htlc create amount must be positive".into()));
+        }
+        let witness = Self::first_pk_v03(pk, first_pk)?;
+        Self::finish_v03(
+            sk,
+            pk,
+            TxV03 {
+                htlc: Some(HtlcFields {
+                    hash: *hash,
+                    secret: [0u8; 32],
+                    timeout,
+                }),
+                kind: TX_KIND_HTLC_CREATE,
+                from: addr_bytes_of_pk(pk),
+                nonce,
+                fee,
+                to: *to,
+                amount,
+                ops: Vec::new(),
+                gov: None,
+                first_pk: witness,
+                sig: Vec::new(),
+            },
+        )
+    }
+
+    /// v0.3 HTLC claim (tx kind 8): reveal `secret` for the live HTLC
+    /// named by `hash`. The recipient, amount, and timeout live in chain
+    /// state; lazy common fields are structurally zero here. The secret
+    /// hash relation is judged by the node at apply time.
+    pub fn htlc_claim(
+        sk: &[u8],
+        pk: &[u8],
+        hash: &[u8; 32],
+        secret: &[u8; 32],
+        nonce: u64,
+        first_pk: Option<&[u8]>,
+    ) -> Result<TxV03, Error> {
+        Self::htlc_claim_with_fee(sk, pk, hash, secret, 0, nonce, first_pk)
+    }
+
+    /// v0.3 HTLC claim with an EXPLICIT fee — the fee face of
+    /// [`TxBuilder::htlc_claim`]. The fee is preimage input and is set
+    /// before signing.
+    pub fn htlc_claim_with_fee(
+        sk: &[u8],
+        pk: &[u8],
+        hash: &[u8; 32],
+        secret: &[u8; 32],
+        fee: u64,
+        nonce: u64,
+        first_pk: Option<&[u8]>,
+    ) -> Result<TxV03, Error> {
+        Self::check_htlc_hash_v03(hash)?;
+        let witness = Self::first_pk_v03(pk, first_pk)?;
+        Self::finish_v03(
+            sk,
+            pk,
+            TxV03 {
+                htlc: Some(HtlcFields {
+                    hash: *hash,
+                    secret: *secret,
+                    timeout: 0,
+                }),
+                kind: TX_KIND_HTLC_CLAIM,
+                from: addr_bytes_of_pk(pk),
+                nonce,
+                fee,
+                to: [0u8; 33],
+                amount: 0,
+                ops: Vec::new(),
+                gov: None,
+                first_pk: witness,
+                sig: Vec::new(),
+            },
+        )
+    }
+
+    /// v0.3 HTLC refund (tx kind 9): return the live HTLC named by `hash`
+    /// to its creator after timeout. The amount and timeout live in chain
+    /// state; lazy common fields are structurally zero here.
+    pub fn htlc_refund(
+        sk: &[u8],
+        pk: &[u8],
+        hash: &[u8; 32],
+        nonce: u64,
+        first_pk: Option<&[u8]>,
+    ) -> Result<TxV03, Error> {
+        Self::htlc_refund_with_fee(sk, pk, hash, 0, nonce, first_pk)
+    }
+
+    /// v0.3 HTLC refund with an EXPLICIT fee — the fee face of
+    /// [`TxBuilder::htlc_refund`]. The fee is preimage input and is set
+    /// before signing.
+    pub fn htlc_refund_with_fee(
+        sk: &[u8],
+        pk: &[u8],
+        hash: &[u8; 32],
+        fee: u64,
+        nonce: u64,
+        first_pk: Option<&[u8]>,
+    ) -> Result<TxV03, Error> {
+        Self::check_htlc_hash_v03(hash)?;
+        let witness = Self::first_pk_v03(pk, first_pk)?;
+        Self::finish_v03(
+            sk,
+            pk,
+            TxV03 {
+                htlc: Some(HtlcFields {
+                    hash: *hash,
+                    secret: [0u8; 32],
+                    timeout: 0,
+                }),
+                kind: TX_KIND_HTLC_REFUND,
+                from: addr_bytes_of_pk(pk),
+                nonce,
+                fee,
+                to: [0u8; 33],
+                amount: 0,
+                ops: Vec::new(),
+                gov: None,
                 first_pk: witness,
                 sig: Vec::new(),
             },
@@ -2304,5 +2516,213 @@ mod tests {
             ),
             "shape gate via with_fee: {e:?}"
         );
+    }
+
+    // ---- the explicit-fee HTLC face (`*_with_fee`) ----
+    //
+    // Kinds 7/8/9 use kind-selective payloads from tnet-core. These pins
+    // keep the SDK on the exact wire face and prove that every field, fee,
+    // and witness survives the node's decoder byte-for-byte.
+
+    fn htlc_hash() -> [u8; 32] {
+        [0xA1; 32]
+    }
+
+    fn htlc_secret() -> [u8; 32] {
+        [0x53; 32]
+    }
+
+    #[test]
+    fn htlc_builders_match_tnet_core_and_roundtrip() {
+        let (sk, pk, _addr) = kp(17);
+        let (_, pk_to, _to_addr) = kp(18);
+        let to = addr_bytes_of_pk(&pk_to);
+        let hash = htlc_hash();
+        let secret = htlc_secret();
+        let fee = 1_234u64;
+        let timeout = 100u64;
+
+        let sdk_create =
+            TxBuilder::htlc_create_with_fee(&sk, &pk, &to, 7_000, &hash, timeout, 50, fee, 3, None)
+                .unwrap();
+        let sdk_claim =
+            TxBuilder::htlc_claim_with_fee(&sk, &pk, &hash, &secret, fee, 4, None).unwrap();
+        let sdk_refund = TxBuilder::htlc_refund_with_fee(&sk, &pk, &hash, fee, 5, None).unwrap();
+
+        let core_create = golden_reference_v03(
+            &sk,
+            &pk,
+            TxV03 {
+                htlc: Some(HtlcFields {
+                    hash,
+                    secret: [0u8; 32],
+                    timeout,
+                }),
+                kind: TX_KIND_HTLC_CREATE,
+                from: addr_bytes_of_pk(&pk),
+                nonce: 3,
+                fee,
+                to,
+                amount: 7_000,
+                ops: Vec::new(),
+                gov: None,
+                first_pk: None,
+                sig: Vec::new(),
+            },
+        );
+        let core_claim = golden_reference_v03(
+            &sk,
+            &pk,
+            TxV03 {
+                htlc: Some(HtlcFields {
+                    hash,
+                    secret,
+                    timeout: 0,
+                }),
+                kind: TX_KIND_HTLC_CLAIM,
+                from: addr_bytes_of_pk(&pk),
+                nonce: 4,
+                fee,
+                to: [0u8; 33],
+                amount: 0,
+                ops: Vec::new(),
+                gov: None,
+                first_pk: None,
+                sig: Vec::new(),
+            },
+        );
+        let core_refund = golden_reference_v03(
+            &sk,
+            &pk,
+            TxV03 {
+                htlc: Some(HtlcFields {
+                    hash,
+                    secret: [0u8; 32],
+                    timeout: 0,
+                }),
+                kind: TX_KIND_HTLC_REFUND,
+                from: addr_bytes_of_pk(&pk),
+                nonce: 5,
+                fee,
+                to: [0u8; 33],
+                amount: 0,
+                ops: Vec::new(),
+                gov: None,
+                first_pk: None,
+                sig: Vec::new(),
+            },
+        );
+
+        for (name, sdk, core) in [
+            ("create", &sdk_create, &core_create),
+            ("claim", &sdk_claim, &core_claim),
+            ("refund", &sdk_refund, &core_refund),
+        ] {
+            assert_eq!(sdk, core, "{name}: whole-struct equality");
+            assert_eq!(sdk.sig, core.sig, "{name}: witness signature bytes");
+            assert_eq!(
+                tx_id_v03(sdk).unwrap(),
+                tx_id_v03(core).unwrap(),
+                "{name}: tx id"
+            );
+            let back = decode_tx_v03(&encode_tx_v03(sdk).unwrap())
+                .unwrap_or_else(|e| panic!("{name}: decode roundtrip: {e}"));
+            assert_eq!(&back, sdk, "{name}: every decoded field is bit-identical");
+            assert!(
+                tnet_core::keys::verify(&pk, &tx_sign_msg(sdk).unwrap(), &sdk.sig),
+                "{name}: the priced signature verifies"
+            );
+        }
+
+        assert_eq!(sdk_create.kind, TX_KIND_HTLC_CREATE);
+        assert_eq!(sdk_claim.kind, TX_KIND_HTLC_CLAIM);
+        assert_eq!(sdk_refund.kind, TX_KIND_HTLC_REFUND);
+
+        // The zero-fee default and explicit-fee twins are the same signed
+        // wire face, mirroring the established builder pattern.
+        let zero_create = TxBuilder::htlc_create(&sk, &pk, &to, 7_000, &hash, timeout, 50, 3, None)
+            .unwrap();
+        let zero_create_with_fee =
+            TxBuilder::htlc_create_with_fee(&sk, &pk, &to, 7_000, &hash, timeout, 50, 0, 3, None)
+                .unwrap();
+        assert_eq!(zero_create, zero_create_with_fee);
+        let zero_claim = TxBuilder::htlc_claim(&sk, &pk, &hash, &secret, 4, None).unwrap();
+        let zero_claim_with_fee =
+            TxBuilder::htlc_claim_with_fee(&sk, &pk, &hash, &secret, 0, 4, None).unwrap();
+        assert_eq!(zero_claim, zero_claim_with_fee);
+        let zero_refund = TxBuilder::htlc_refund(&sk, &pk, &hash, 5, None).unwrap();
+        let zero_refund_with_fee =
+            TxBuilder::htlc_refund_with_fee(&sk, &pk, &hash, 0, 5, None).unwrap();
+        assert_eq!(zero_refund, zero_refund_with_fee);
+    }
+
+    #[test]
+    fn htlc_two_pass_pricing_and_local_fail_closed_gates() {
+        let (sk, pk, _addr) = kp(19);
+        let (_, pk_to, _to_addr) = kp(20);
+        let to = addr_bytes_of_pk(&pk_to);
+        let hash = htlc_hash();
+        let secret = htlc_secret();
+        let fresh = serde_json::json!({"status": {"base_fee": 0u64, "base_fee_next": 1000u64}});
+
+        let mut draft =
+            TxBuilder::htlc_create_with_fee(&sk, &pk, &to, 1_000, &hash, 200, 100, 0, 0, None)
+                .unwrap();
+        let create_fee = TxBuilder::fee_from_status(&fresh, &mut draft, 0).unwrap();
+        assert!(create_fee > 0);
+        assert_eq!(draft.fee, create_fee);
+        let final_create = TxBuilder::htlc_create_with_fee(
+            &sk,
+            &pk,
+            &to,
+            1_000,
+            &hash,
+            200,
+            100,
+            create_fee,
+            0,
+            None,
+        )
+        .unwrap();
+        assert_eq!(final_create.fee, create_fee);
+        assert_eq!(
+            create_fee,
+            tnet_core::v03::min_fee_at(1000, &final_create).unwrap()
+        );
+
+        let mut claim_draft =
+            TxBuilder::htlc_claim_with_fee(&sk, &pk, &hash, &secret, 0, 1, None).unwrap();
+        let claim_fee = TxBuilder::fee_from_status(&fresh, &mut claim_draft, 0).unwrap();
+        let final_claim =
+            TxBuilder::htlc_claim_with_fee(&sk, &pk, &hash, &secret, claim_fee, 1, None).unwrap();
+        assert_eq!(claim_fee, tnet_core::v03::min_fee_at(1000, &final_claim).unwrap());
+
+        let mut refund_draft =
+            TxBuilder::htlc_refund_with_fee(&sk, &pk, &hash, 0, 2, None).unwrap();
+        let refund_fee = TxBuilder::fee_from_status(&fresh, &mut refund_draft, 0).unwrap();
+        let final_refund =
+            TxBuilder::htlc_refund_with_fee(&sk, &pk, &hash, refund_fee, 2, None).unwrap();
+        assert_eq!(refund_fee, tnet_core::v03::min_fee_at(1000, &final_refund).unwrap());
+
+        // The local timeout gate is the state machine's window: strict lower
+        // bound and inclusive upper bound, relative to the caller's height.
+        let err = TxBuilder::htlc_create(&sk, &pk, &to, 1, &hash, 110, 100, 0, None).unwrap_err();
+        assert!(matches!(err, Error::BadTx(ref m) if m.contains("outside (110, 43300]")));
+        TxBuilder::htlc_create(&sk, &pk, &to, 1, &hash, 111, 100, 0, None)
+            .unwrap_or_else(|e| panic!("timeout 111 is the first legal height: {e:?}"));
+        TxBuilder::htlc_create(&sk, &pk, &to, 1, &hash, 43_300, 100, 0, None)
+            .unwrap_or_else(|e| panic!("timeout 43300 is the legal ceiling: {e:?}"));
+        let err =
+            TxBuilder::htlc_create(&sk, &pk, &to, 1, &hash, 43_301, 100, 0, None).unwrap_err();
+        assert!(matches!(err, Error::BadTx(ref m) if m.contains("outside (110, 43300]")));
+
+        let zero_hash = [0u8; 32];
+        assert!(TxBuilder::htlc_create(&sk, &pk, &to, 1, &zero_hash, 111, 100, 0, None).is_err());
+        assert!(TxBuilder::htlc_claim(&sk, &pk, &zero_hash, &secret, 0, None).is_err());
+        assert!(TxBuilder::htlc_refund(&sk, &pk, &zero_hash, 0, None).is_err());
+        assert!(TxBuilder::htlc_create(&sk, &pk, &to, 0, &hash, 111, 100, 0, None).is_err());
+
+        let bad_to: [u8; 33] = std::array::from_fn(|i| if i == 0 { 0x02 } else { 0x22 });
+        assert!(TxBuilder::htlc_create(&sk, &pk, &bad_to, 1, &hash, 111, 100, 0, None).is_err());
     }
 }

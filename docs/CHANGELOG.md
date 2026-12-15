@@ -1,0 +1,1 @@
+- Added signed HTLC builders for tx kinds 7/8/9 with explicit-fee variants, timeout/hash gates, and tnet-core wire roundtrips.
