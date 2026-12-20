@@ -92,12 +92,16 @@ fn challenge_evidence() -> (HeaderV03, VouchV03, HeaderV03, VouchV03) {
     let mut va = VouchV03 {
         signer,
         block_hash: header_hash_v03(&ha).expect("hash a"),
+        work_nonce: [0u8; 32],
+        work_logits: [0u8; 32],
         sig: Vec::new(),
     };
     sign_vouch(&sk, &pk, &mut va).expect("sign a");
     let mut vb = VouchV03 {
         signer,
         block_hash: header_hash_v03(&hb).expect("hash b"),
+        work_nonce: [0u8; 32],
+        work_logits: [0u8; 32],
         sig: Vec::new(),
     };
     sign_vouch(&sk, &pk, &mut vb).expect("sign b");

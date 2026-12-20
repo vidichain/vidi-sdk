@@ -51,6 +51,7 @@ fn assemble_face(height: u64, prev: [u8; 32], miner: [u8; 33], txs: Vec<TxV03>) 
         txs,
         seals: vec![],
         vouches: vec![],
+        service_vouches: vec![],
     };
     let b = assemble_block(&params, &body).expect("assemble");
     let face = encode_block_v03(&b).expect("encode");
@@ -75,6 +76,8 @@ fn all_kinds() -> Vec<(&'static str, TxV03)> {
     let vouch = |bh: [u8; 32]| VouchV03 {
         signer: addr,
         block_hash: bh,
+        work_nonce: [0u8; 32],
+        work_logits: [0u8; 32],
         // the builder validates the segment shape locally: an ML-DSA-87
         // signature is SIG_LEN bytes — the fixture carries dummy bytes of
         // the exact canonical length (wire shape, not cryptographic truth)

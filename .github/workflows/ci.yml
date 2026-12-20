@@ -12,9 +12,9 @@ on:
 # first and handed over through VIDID_GENESIS_EXE; TN_TEST_SKIP_GPU=1 keeps
 # every GPU face out. The examples crate is excluded from this workspace on
 # purpose (its protocol-crate siblings are not published yet) and stays out
-# of these gates. The clones are pinned to released revisions (both tags
-# v0.1.1), bumped together with each release - the same contract the node's
-# own ci applies to its kernels sibling.
+# of these gates. The clones are pinned to released revisions (vidi-node
+# v0.4.1, vidi-kernels v0.1.2), bumped together with each release - the same
+# contract the node's own ci applies to its kernels sibling.
 
 jobs:
   gates:
@@ -23,8 +23,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: checkout the sibling repositories the manifest references
         run: |
-          git clone --depth 1 --branch v0.1.1 https://github.com/vidichain/vidi-node ../vidi-node
-          git clone --depth 1 --branch v0.1.1 https://github.com/vidichain/vidi-kernels ../vidi-kernels
+          git clone --depth 1 --branch v0.4.1 https://github.com/vidichain/vidi-node ../vidi-node
+          git clone --depth 1 --branch v0.1.2 https://github.com/vidichain/vidi-kernels ../vidi-kernels
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
